@@ -1,0 +1,52 @@
+{
+  "name": "@cxp-js/verify",
+  "version": "0.2.5",
+  "description": "CXP (Cryptographic eXecution Profile) offline forensic verifier SDK and CLI for CXP-001 Execution Receipts, Principal Discovery, Key-Epoch validation, and Merkle Mutation Ledgers, with no third-party runtime dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/verify"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-verify": "./dist/bin/cxp-verify.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/verify.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "verifier",
+    "cli",
+    "webhooks",
+    "merkle",
+    "ml-dsa-65",
+    "cxp-keys"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/gate": "0.2.5",
+    "@cxp-js/merkle": "0.2.5",
+    "@cxp-js/sign": "0.2.5"
+  }
+}

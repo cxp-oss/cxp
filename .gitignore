@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.build/
+.publish-check/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+*.tgz
+.env*
+*.pem
+*.key

@@ -1,0 +1,52 @@
+{
+  "name": "@cxp-js/gate",
+  "version": "0.2.5",
+  "description": "Authorization gate for CXP (Cryptographic eXecution Profile): signed single-use mandates, monotonic delegation, spend velocity caps, 5-second circuit breakers, and execution receipts for MCP tool calls, AI agents, and production API/infrastructure mutations, with no third-party runtime dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/gate"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-gate": "./dist/bin/cxp-gate.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/gate.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agent-security",
+    "cryptographic-gate",
+    "delegation",
+    "kill-switch",
+    "ml-dsa-65",
+    "rfc8785"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.2.5",
+    "@cxp-js/sign": "0.2.5"
+  }
+}

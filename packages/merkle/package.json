@@ -1,0 +1,49 @@
+{
+  "name": "@cxp-js/merkle",
+  "version": "0.2.5",
+  "description": "CXP-001 verifiable execution-receipt Merkle ledger for CXP (Cryptographic eXecution Profile): RFC 6962/9162 domain-separated SHA-256 trees, inclusion/consistency proofs, and hybrid Signed Tree Heads, with no third-party runtime dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/merkle"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/merkle.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "merkle",
+    "rfc6962",
+    "rfc9162",
+    "verifiable-ledger",
+    "signed-tree-head",
+    "ml-dsa-65",
+    "rfc8785"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.2.5",
+    "@cxp-js/sign": "0.2.5"
+  }
+}
