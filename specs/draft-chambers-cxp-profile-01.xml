@@ -1,0 +1,1266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rfc ipr="trust200902" docName="draft-chambers-cxp-profile-01" category="info" submissionType="independent" xml:lang="en" version="3">
+<front>
+  <title abbrev="CXP Profile">CXP-001: Cryptographic eXecution Profile - Execution Mandates, Trust State &amp; Receipts</title>
+  <seriesInfo name="Internet-Draft" value="draft-chambers-cxp-profile-01"/>
+  <author fullname="Sean Chambers" initials="S." surname="Chambers" role="editor">
+    <organization>Phantom Ventures LLC</organization>
+    <address>
+      <email>security@cxp.dev</email>
+    </address>
+  </author>
+  <date year="2026" month="December" day="15"/>
+  <workgroup>Independent Submission</workgroup>
+  <keyword>authorization</keyword>
+  <keyword>OAuth</keyword>
+  <keyword>AI agents</keyword>
+  <keyword>execution mandates</keyword>
+  <keyword>post-quantum</keyword>
+  <abstract>
+    <t>This document profiles OAuth 2.0 Rich Authorization Requests, Selective Disclosure JWTs, JWT Authorization Grants, and the key-binding delegation mechanics of the OAuth delegation drafts in order to bind an agent's authorization to the exact canonical bytes of a single tool invocation. It does not define a new grant type, token format, or signature envelope. Around that binding it specifies an enforcement surface: a tool-level argument-constraint vocabulary, a monotonic-attenuation invariant, a per-principal-class algorithm matrix with a non-downgrade rule, typed principal discovery and key-epoch state, surgical circuit breakers, cumulative velocity and spend guards, offline-verifiable execution receipts with a Merkle ledger and witness co-signatures, and a machine-readable reason registry. This document is intended as an Informational profile of the profiled specifications; it defines new claims, HTTP header fields, media types, a well-known URI, and IANA registries.</t>
+  </abstract>
+</front>
+<middle>
+<section anchor="sec-1">
+  <name>Introduction</name>
+<t>Enterprises connect autonomous AI agents, over MCP <tt>tools/call</tt> and over plain JSON APIs, to systems where a wrong call is expensive: refunds, IAM, Kubernetes, databases, ERP. Two controls fail at that boundary:</t>
+<ol>
+  <li><t><strong>Prompt-level guardrails</strong> ("do not spend over $500 or touch prod") are probabilistic and collapse under prompt injection.</t></li>
+  <li><t><strong>Standing static API keys and broad OAuth tokens</strong> carry no offline-verifiable, payload-bound, monotonically attenuated authority and leave no non-repudiable record of what was authorized.</t></li>
+</ol>
+<t>This document does not define a new grant type, token format, or signature envelope. It does define new claims (<tt>cxp_tool_scope</tt> and <tt>cxp_chain</tt>), HTTP header fields, media types, a well-known URI, and IANA registries, all specified in this document. An <strong>Execution Mandate</strong> is an authorization artifact conveyed in standard OAuth containers: a RAR <tt>authorization_details</tt> entry, an SD-JWT with key binding, and a JWT authorization grant <xref target="RFC7523"/> carrying a chain of key-binding JWTs for delegation <xref target="I-D.ietf-oauth-delegate-sd-jwt"/> (<xref target="sec-5-1" sectionFormat="of" format="default"/>). This document states, normatively, how those standard containers <bcp14>MUST</bcp14> be constrained so that a verifier can decide, offline, whether one specific invocation is authorized. Where this document and a profiled document disagree about a standard field, the profiled document wins and this document is in error.</t>
+<t>A single invocation is authorized only against live trust state that stateless signatures cannot express: typed principals, key epochs, circuit breakers, cumulative velocity windows, execution receipts, and witness co-signed tree heads. Those are specified here as part of the same profile so a decision and its evidence are defined together.</t>
+<t>This profile is complementary to the OAuth delegation draft <xref target="I-D.ietf-oauth-delegate-sd-jwt"/>, whose key-binding chain carries delegated authority, and to Transaction Tokens <xref target="I-D.ietf-oauth-transaction-tokens"/>. Transaction Tokens carry in-domain call-chain context for a workload; CXP binds authority to one payload-bound invocation and produces offline-verifiable execution receipts. CXP does not require Transaction Tokens and does not replace either mechanism.</t>
+</section>
+<section anchor="sec-2">
+  <name>Conventions and Terminology</name>
+<t>The key words "<bcp14>MUST</bcp14>", "<bcp14>MUST NOT</bcp14>", "<bcp14>REQUIRED</bcp14>", "<bcp14>SHALL</bcp14>", "<bcp14>SHALL NOT</bcp14>", "<bcp14>SHOULD</bcp14>", "<bcp14>SHOULD NOT</bcp14>", "<bcp14>RECOMMENDED</bcp14>", "<bcp14>NOT RECOMMENDED</bcp14>", "<bcp14>MAY</bcp14>", and "<bcp14>OPTIONAL</bcp14>" in this document are to be interpreted as described in BCP 14 <xref target="RFC2119"/> <xref target="RFC8174"/> when, and only when, they appear in all capitals, as shown here.</t>
+<ul>
+  <li><t><strong>Mutation Payload</strong>: the exact JSON payload submitted to an MCP server (<tt>jsonrpc: "2.0"</tt>, <tt>method: "tools/call"</tt>) or to a JSON HTTP production API.</t></li>
+  <li><t><strong>Canonical Mutation Digest (<tt>mutation_sha256</tt>)</strong>: lowercase hex SHA-256 of the <xref target="RFC8785"/> canonical UTF-8 bytes of the Mutation Payload.</t></li>
+  <li><t><strong>Authorization Detail</strong>: a RAR <tt>authorization_details</tt> entry of type <tt>cxp_tool_scope</tt>, carrying the hard upper bounds of a grant.</t></li>
+  <li><t><strong>Delegation Grant</strong>: a key-binding JWT issued by one principal to another, carrying a <tt>cxp_tool_scope</tt> authorization detail plus a <tt>cxp_chain</tt> claim. The reference JSON encoding used by the implementations is shown in Appendix A; it is informative and never normative.</t></li>
+  <li><t><strong>Execution Mandate</strong>: a single-use, short-lived authorization object that binds <tt>mutation_sha256</tt>, a <tt>nonce</tt>, and an <tt>expires_at</tt> to one or more principal signatures and to an optional delegation chain.</t></li>
+  <li><t><strong>Canonical Mandate Digest (<tt>mandate_sha256</tt>)</strong>: lowercase hex SHA-256 of the <xref target="RFC8785"/> canonical UTF-8 bytes of the Execution Mandate body exactly as signed.</t></li>
+  <li><t><strong>Gate</strong>: the verifier deployed at the resource owner's edge (<tt>stdio</tt> wrapper or Streamable HTTP proxy), supporting shadow <tt>audit</tt> mode and fail-closed <tt>enforce</tt> mode. A Gate is a deployment role, not a directory <tt>principal_type</tt>; its signing key <bcp14>MUST</bcp14> satisfy the gate row of the <xref target="sec-3-2" sectionFormat="of" format="default"/> matrix. A <strong>Delegation Grant</strong> and an <strong>Execution Mandate</strong> are distinct artifacts: the grant conveys scoped authority across hops, while the mandate binds one specific invocation.</t></li>
+  <li><t><strong>Principal class</strong>: one of <tt>human</tt>, <tt>ai-agent</tt>, <tt>ci-runner</tt>, <tt>external-saas</tt>, <tt>witness</tt>. The class, not the deployment, selects the required algorithm (<xref target="sec-3-2" sectionFormat="of" format="default"/>).</t></li>
+  <li><t><strong>Canonical arguments</strong>: the JSON object submitted as the tool's arguments, interpreted after canonicalization so that two equivalent encodings cannot produce different decisions.</t></li>
+  <li><t><strong>Path</strong>: a dot-separated sequence of object member names, for example <tt>target.env</tt>. A path resolves only own properties. Resolving through arrays, prototypes, or the segments <tt>__proto__</tt>, <tt>constructor</tt>, and <tt>prototype</tt> <bcp14>MUST</bcp14> fail closed.</t></li>
+  <li><t><strong>Missing</strong>: the path does not resolve, or resolves to <tt>null</tt>. A path that resolves to an empty or whitespace-only string is treated as missing for presence checks, so that <tt>""</tt> cannot satisfy a required argument.</t></li>
+  <li><t><strong>Reason code</strong>: a lowercase ASCII string matching <tt>^[a-z][a-z0-9_]*$</tt>. A <strong>detail suffix</strong> is an optional colon-separated extension carrying the identifier that made the decision specific. The <strong>stable code</strong> is the prefix up to, but not including, the first colon.</t></li>
+</ul>
+</section>
+<section anchor="sec-3">
+  <name>Canonicalization and Algorithm Policy</name>
+<section anchor="sec-3-1">
+  <name>Mandatory Canonicalization</name>
+<t>Implementations <bcp14>MUST</bcp14> canonicalize the Mutation Payload, every Delegation Grant body, and every Execution Mandate body using <xref target="RFC8785"/> (JCS) before hashing or signing:</t>
+<ul>
+  <li><t>Object keys <bcp14>MUST</bcp14> be sorted lexicographically by UTF-16 code units.</t></li>
+  <li><t>Insignificant whitespace <bcp14>MUST</bcp14> be omitted.</t></li>
+  <li><t>Duplicate object keys <bcp14>MUST</bcp14> be rejected.</t></li>
+  <li><t>Maximum JSON nesting depth <bcp14>MUST</bcp14> be bounded; implementations <bcp14>SHOULD</bcp14> reject documents exceeding a depth of 128.</t></li>
+</ul>
+<t>Canonical form applies to the <strong>payload digest</strong> and to <strong>constraint evaluation</strong>, which is where byte-exact agreement is load-bearing. The OAuth containers themselves keep their own serialization rules; this document does not ask a JOSE library to canonicalize a JWS.</t>
+</section>
+<section anchor="sec-3-2">
+  <name>Per-Principal-Class Algorithm Matrix</name>
+<t>There is no single global default algorithm. The required profile is determined by the <strong>principal class</strong> that holds the key, because key custody differs physically between classes:</t>
+<table anchor="tbl-1">
+  <name>Per-principal-class algorithm matrix</name>
+  <thead><tr>
+    <th>Principal class</th>
+    <th>Required profile</th>
+    <th>Rationale</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>ai-agent</tt>, <tt>ci-runner</tt>, <tt>external-saas</tt></td>
+      <td><strong><tt>hybrid-ecdsa-p256-mldsa65</tt> required</strong></td>
+      <td>Software-held and long-lived, replicated into logs and queues: the harvest-now-forge-later target, and the one a prompt-injected model can reach</td>
+    </tr>
+    <tr>
+      <td><tt>human</tt> approver</td>
+      <td><strong><tt>ecdsa-p256</tt> only, hardware-bound</strong> (Passkey/WebAuthn, YubiKey/PIV, cloud KMS/HSM); software-held human keys <bcp14>MUST</bcp14> be rejected</td>
+      <td>No WebAuthn authenticator or PIV token can produce ML-DSA. Hardware presence plus a short (&lt;= 300 s) TTL dominates an unvalidated lattice signature</td>
+    </tr>
+    <tr>
+      <td><tt>witness</tt></td>
+      <td><strong><tt>hybrid-ecdsa-p256-mldsa65</tt> required</strong>; <tt>hybrid-ecdsa-p384-mldsa87</tt> for CNSA 2.0 archival</td>
+      <td>Decade-scale retention is where post-quantum non-repudiation actually pays</td>
+    </tr>
+    <tr>
+      <td>Gate signing key (receipts and STHs)</td>
+      <td><strong><tt>hybrid-ecdsa-p256-mldsa65</tt> required</strong>; <tt>hybrid-ecdsa-p384-mldsa87</tt> for CNSA 2.0 archival</td>
+      <td>Gate receipts and tree heads are long-lived audit evidence; the Gate key is a pinned deployment key, not a directory <tt>principal_type</tt></td>
+    </tr>
+    <tr>
+      <td>Any hop authorizing a machine principal</td>
+      <td><strong>Hybrid</strong> (<tt>downgrade_forbidden</tt>)</td>
+      <td>Closes strip-the-PQ-hop attacks</td>
+    </tr>
+  </tbody>
+</table>
+<table anchor="tbl-2">
+  <name>Algorithm identifiers</name>
+  <thead><tr>
+    <th><tt>alg</tt> Identifier</th>
+    <th>Primitives</th>
+    <th>Verification Semantics</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>ecdsa-p256</tt></td>
+      <td>ECDSA P-256 (IEEE P1363, <xref target="FIPS186-5"/>)</td>
+      <td>Permitted role: hardware-bound <tt>human</tt> approval only (single FIPS/WebAuthn/KMS native)</td>
+    </tr>
+    <tr>
+      <td><tt>ed25519</tt></td>
+      <td>Ed25519 (RFC 8032 / <xref target="FIPS186-5"/>)</td>
+      <td>Permitted roles: none; recognized for diagnostics and clean rejection, NEVER accepted for any principal class</td>
+    </tr>
+    <tr>
+      <td><tt>hybrid-ecdsa-p256-mldsa65</tt></td>
+      <td>ECDSA P-256 + NIST <xref target="FIPS204"/> ML-DSA-65</td>
+      <td>Permitted roles: <tt>ai-agent</tt>, <tt>ci-runner</tt>, <tt>external-saas</tt>, <tt>witness</tt>, Gate; strict logical <strong>AND</strong></td>
+    </tr>
+    <tr>
+      <td><tt>hybrid-ecdsa-p384-mldsa87</tt></td>
+      <td>ECDSA P-384 + NIST <xref target="FIPS204"/> ML-DSA-87</td>
+      <td>Permitted roles: <tt>witness</tt>, Gate (CNSA 2.0 / sovereign Cat 5 archival); strict logical <strong>AND</strong></td>
+    </tr>
+    <tr>
+      <td><tt>mldsa65</tt></td>
+      <td>NIST <xref target="FIPS204"/> ML-DSA-65</td>
+      <td>Permitted roles: none; recognized for diagnostics and clean rejection, NEVER accepted for any principal class</td>
+    </tr>
+    <tr>
+      <td><tt>mldsa87</tt></td>
+      <td>NIST <xref target="FIPS204"/> ML-DSA-87</td>
+      <td>Permitted roles: none; recognized for diagnostics and clean rejection, NEVER accepted for any principal class</td>
+    </tr>
+  </tbody>
+</table>
+<t>Two consequences follow, and both are stated rather than engineered around:</t>
+<ul>
+  <li><t>Hybrid mandates are <strong>always</strong> detached (<xref target="sec-10" sectionFormat="of" format="default"/>); their signature sets do not fit the compact header budget.</t></li>
+  <li><t>A human root grant is a single-signature object. The non-downgrade rule is therefore scoped to the <strong>non-root hops</strong> of a chain, not to the root that cannot produce ML-DSA.</t></li>
+</ul>
+<t>A verifier <bcp14>MUST</bcp14> reject a signer whose algorithm is not permitted for its declared principal class, reporting <tt>principal_alg_not_permitted:&lt;principal_type&gt;:&lt;alg&gt;</tt>.</t>
+</section>
+<section anchor="sec-3-3">
+  <name>Non-Downgrade Rule (<tt>downgrade_forbidden</tt>)</name>
+<blockquote><t>A verifier <bcp14>MUST</bcp14> reject a delegation chain in which any hop's algorithm is weaker than the algorithm of the hop that authorizes it. If any non-root hop is <tt>hybrid-*</tt>, every non-root hop <bcp14>MUST</bcp14> be <tt>hybrid-*</tt>. The hardware-bound human root is the only exception, and only because no authenticator can produce ML-DSA; it <bcp14>MUST</bcp14> still use <tt>ecdsa-p256</tt>, and every hop it authorizes <bcp14>MUST</bcp14> satisfy the machine-principal row above. Algorithm identifiers <bcp14>MUST NOT</bcp14> be negotiable through untrusted input, request parameters, or negotiation headers.</t></blockquote>
+<t>For the purposes of the non-downgrade rule, this profile orders identifiers as follows: single-signature identifiers are below hybrid forms; <tt>ecdsa-p256</tt> is below <tt>hybrid-ecdsa-p256-mldsa65</tt>; and <tt>hybrid-ecdsa-p256-mldsa65</tt> is below <tt>hybrid-ecdsa-p384-mldsa87</tt>. This ordering reflects the custody and hardware-binding model of <xref target="sec-3-2" sectionFormat="of" format="default"/>, not a claim of relative cryptographic strength. Implementations <bcp14>MUST NOT</bcp14> accept a per-request override of that order.</t>
+</section>
+<section anchor="sec-3-4">
+  <name>Domain-Separated Signing Inputs</name>
+<t>To prevent cross-protocol or cross-object signature confusion, signers <bcp14>MUST</bcp14> prepend an explicit ASCII domain separator before the <xref target="RFC8785"/> canonical JSON bytes. In the notation below, <tt>\n</tt> is a single LINE FEED byte (<tt>0x0A</tt>) and <tt>||</tt> denotes byte concatenation. The <tt>1.0</tt> token is the profile version and <bcp14>MUST</bcp14> equal the <tt>v</tt> member of the object and the <tt>X-CXP-Version</tt> header:</t>
+<ul>
+  <li><t>Delegation Grant: <tt>CXP-DELEGATION/1.0\n</tt> || <tt>JCS(grant_body)</tt></t></li>
+  <li><t>Execution Mandate: <tt>CXP-MANDATE/1.0\n</tt> || <tt>JCS(mandate_body)</tt></t></li>
+  <li><t>Execution Receipt: <tt>CXP-RECEIPT/1.0\n</tt> || <tt>JCS(receipt_body)</tt></t></li>
+  <li><t>Signed Tree Head: <tt>CXP-STH/1.0\n</tt> || <tt>JCS(sth_body)</tt></t></li>
+</ul>
+<t>For hybrid algorithms, verifiers <bcp14>MUST</bcp14> verify BOTH classical and post-quantum components under strict logical <strong>AND</strong>. Partial verification or extraneous signature components <bcp14>MUST</bcp14> fail closed.</t>
+</section>
+</section>
+<section anchor="sec-4">
+  <name>Argument Constraints</name>
+<t>An authorization decision that says "this agent may call <tt>refund</tt>" is not enforceable. The dangerous part is never the tool name; it is the argument. Implementations that infer this by field-name guessing or silent defaulting fail closed in the wrong places; this section defines the deterministic vocabulary used to state argument constraints explicitly.</t>
+<section anchor="sec-4-1">
+  <name>Canonical Arguments, Paths, and Missing</name>
+<t>Paths resolve only own properties. Resolving through arrays, prototypes, or the segments <tt>__proto__</tt>, <tt>constructor</tt>, and <tt>prototype</tt> <bcp14>MUST</bcp14> fail closed. A path that resolves to an empty or whitespace-only string is treated as missing for presence checks, so that <tt>""</tt> cannot satisfy a required argument.</t>
+</section>
+<section anchor="sec-4-2">
+  <name>Presence Constraints</name>
+<t><tt>requiredArgs</tt> is an ordered list of paths that <bcp14>MUST</bcp14> be present and non-empty. The first path that fails produces <tt>missing_required_arg:&lt;path&gt;</tt>.</t>
+<t>A constraint evaluator <bcp14>MUST NOT</bcp14> continue past a failed presence check, and it <bcp14>MUST NOT</bcp14> substitute a default value for a missing required argument.</t>
+</section>
+<section anchor="sec-4-3">
+  <name>Operator Vocabulary</name>
+<t>A predicate has <tt>path</tt>, <tt>op</tt>, and <tt>value</tt>, plus an optional <tt>normalize</tt> field. Predicates are evaluated in order; the first failure determines the decision.</t>
+<table anchor="tbl-3">
+  <name>Argument constraint operators</name>
+  <thead><tr>
+    <th>Operator</th>
+    <th>Value type</th>
+    <th>Passes when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>eq</tt></td>
+      <td>any JSON scalar</td>
+      <td>The resolved value is strictly equal to <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>neq</tt></td>
+      <td>any JSON scalar</td>
+      <td>The resolved value is not strictly equal to <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>in</tt></td>
+      <td>array</td>
+      <td>The resolved value is strictly equal to some element of <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>not_in</tt></td>
+      <td>array</td>
+      <td>The resolved value is strictly equal to no element of <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>lte</tt></td>
+      <td>number</td>
+      <td>The resolved number is less than or equal to <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>lt</tt></td>
+      <td>number</td>
+      <td>The resolved number is strictly less than <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>gte</tt></td>
+      <td>number</td>
+      <td>The resolved number is greater than or equal to <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>gt</tt></td>
+      <td>number</td>
+      <td>The resolved number is strictly greater than <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>regex</tt></td>
+      <td>string</td>
+      <td>The resolved string matches the regular expression in <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>not_regex</tt></td>
+      <td>string</td>
+      <td>The resolved string does not match the regular expression in <tt>value</tt></td>
+    </tr>
+    <tr>
+      <td><tt>exists</tt></td>
+      <td>none</td>
+      <td>The path resolves to a non-null value</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-4-4">
+  <name>Operator Semantics</name>
+<ul>
+  <li><t><strong>No type coercion.</strong> <tt>eq</tt> on the number <tt>1</tt> <bcp14>MUST NOT</bcp14> pass for the string <tt>"1"</tt>. Coercion turns a constraint into a suggestion.</t></li>
+  <li><t><strong>Numeric operators are numeric only.</strong> If either the resolved value or <tt>value</tt> is not a finite number, the predicate fails. It <bcp14>MUST NOT</bcp14> fall back to string comparison.</t></li>
+  <li><t><strong>Tolerance.</strong> Implementations <bcp14>SHOULD</bcp14> compare magnitudes with a small absolute tolerance (<bcp14>RECOMMENDED</bcp14> default: <tt>1e-9</tt>) so that a value produced by unit scaling compares equal to the same value written by hand.</t></li>
+  <li><t><strong>Regular expressions use I-Regexp <xref target="RFC9485"/> syntax and are case-insensitive and unanchored by default.</strong> Because an unanchored pattern can match a substring, an implementation that intends an exact match <bcp14>MUST</bcp14> anchor the pattern itself (<tt>^...$</tt>). Implementations <bcp14>MUST</bcp14> use stateless matching (no global/sticky flags) and <bcp14>SHOULD</bcp14> bound pattern length; invalid or over-long patterns <bcp14>MUST</bcp14> fail closed with <tt>policy_predicate_failed:&lt;path&gt;:&lt;op&gt;</tt>.</t></li>
+  <li><t><strong>Normalization is explicit and scoped.</strong> The optional <tt>normalize</tt> field applies only to <tt>regex</tt> and <tt>not_regex</tt> evaluation, never to <tt>eq</tt> or storage. The only defined value is <tt>"sql"</tt>: strip <tt>--</tt> line comments and C-style block comments (opened by <tt>/</tt> followed by <tt>*</tt>, closed by <tt>*</tt> followed by <tt>/</tt>) while respecting single-quoted and double-quoted literals/identifiers (including doubled-quote escapes), collapse whitespace, and trim before matching. This prevents comment-splitting from hiding destructive verbs or a malformed leading verb. Dialect-specific forms outside this subset (for example hash-prefixed comments and dollar-quoted strings) are deployment-defined and <bcp14>MUST NOT</bcp14> be assumed to strip identically across implementations; a deployment that requires them <bcp14>MUST</bcp14> express that requirement in its own policy contract. Unknown <tt>normalize</tt> values on <tt>regex</tt>/<tt>not_regex</tt> <bcp14>MUST</bcp14> fail closed with <tt>policy_normalize_unsupported:&lt;path&gt;</tt>.</t></li>
+  <li><t><strong><tt>not_regex</tt> is not the inverse of a missing value.</strong> A <tt>not_regex</tt> on a missing path fails closed unless the predicate is explicitly optional (<xref target="sec-4-5" sectionFormat="of" format="default"/>); it does not pass because "nothing matched".</t></li>
+  <li><t><strong>Unknown operators fail closed</strong> with <tt>policy_predicate_unsupported:&lt;path&gt;</tt>.</t></li>
+</ul>
+</section>
+<section anchor="sec-4-5">
+  <name>Optional Predicates</name>
+<t>A predicate <bcp14>MAY</bcp14> be marked <tt>required: false</tt>. In that case a missing path passes, and the operator is not evaluated. This escape hatch exists for genuinely optional fields only. It <bcp14>MUST NOT</bcp14> be used to make a safety-critical check conditional, because an attacker who can omit the field then disables the check.</t>
+</section>
+<section anchor="sec-4-6">
+  <name>Fail-Closed Extraction Rules</name>
+<t>These two rules are the reason this vocabulary exists. They are stated as prohibitions because that is how they are tested.</t>
+<section anchor="sec-4-6-1">
+  <name>Omitted Monetary Amount</name>
+<t>A monetary extractor binds one path to a spend amount:</t>
+<ul>
+  <li><t><tt>path</tt>: the numeric argument.</t></li>
+  <li><t><tt>scale</tt>: the multiplier converting the raw unit to the base currency unit (<tt>0.01</tt> for minor-unit cents, <tt>1</tt> for whole units).</t></li>
+  <li><t><tt>currencyPath</tt> and <tt>allowedCurrencies</tt>: optional <xref target="ISO4217"/> validation, compared case-insensitively after uppercasing.</t></li>
+</ul>
+<blockquote><t>An omitted monetary amount <bcp14>MUST NOT</bcp14> be interpreted as zero, and <bcp14>MUST NOT</bcp14> be interpreted as "unbounded". It <bcp14>MUST</bcp14> fail closed with <tt>missing_required_monetary_arg:&lt;path&gt;</tt>.</t></blockquote>
+<t>A value that is present but is not a finite, non-negative number <bcp14>MUST</bcp14> fail closed with <tt>invalid_monetary_arg:&lt;path&gt;</tt>. Negative amounts are not refunds; they are a sign-handling bug or an attack.</t>
+<t>When a currency allowlist is configured and the currency path is missing, the decision <bcp14>MUST</bcp14> fail closed with <tt>missing_required_currency_arg:&lt;path&gt;</tt>; when the currency is present but not allowed, with <tt>currency_not_allowed:&lt;ISO4217&gt;</tt>.</t>
+</section>
+<section anchor="sec-4-6-2">
+  <name>Omitted Environment</name>
+<blockquote><t>An omitted environment <bcp14>MUST NOT</bcp14> default to <tt>default</tt>, <tt>prod</tt>, or any other real environment name. It <bcp14>MUST</bcp14> fail closed with <tt>missing_required_env_arg:&lt;path&gt;</tt> when <tt>envPath</tt> is configured and <tt>envRequired</tt> is not false.</t></blockquote>
+<t>When extraction is explicitly optional, an implementation <bcp14>MUST</bcp14> record the absence distinctly (the reference implementation uses <tt>unspecified</tt>) rather than substituting a real environment name. A scope check against <tt>allowed_envs</tt> then fails closed unless that sentinel is itself allowlisted, which is a deliberate, visible decision rather than a silent default.</t>
+</section>
+<section anchor="sec-4-6-3">
+  <name>No Silent Opt-Out</name>
+<t>A monetary extractor has no way to declare that an absent amount is acceptable. If a tool genuinely has no monetary dimension, the correct configuration is to omit the extractor entirely, not to mark it optional. This removes the configuration that the omitted-amount bypass depends on.</t>
+</section>
+</section>
+<section anchor="sec-4-7">
+  <name>Attenuation Over Constraints</name>
+<t>When a parent grant carries argument constraints for a tool and a child grant retains that tool, the child <bcp14>MUST</bcp14> preserve every parent predicate for that tool verbatim. Adding predicates is attenuation; removing, relaxing, or reordering them is widening and <bcp14>MUST</bcp14> be rejected.</t>
+</section>
+</section>
+<section anchor="sec-5">
+  <name>Mandates and Monotonic Delegation</name>
+<section anchor="sec-5-1">
+  <name>Mapping onto RAR and SD-JWT</name>
+<t>A Delegation Grant is carried as an SD-JWT <xref target="RFC9901"/> with key binding, following the delegation chain mechanics of <xref target="I-D.ietf-oauth-delegate-sd-jwt"/>, whose disclosure contains a <tt>cxp_tool_scope</tt> authorization detail <xref target="RFC9396"/>:</t>
+<sourcecode type="json">
+{
+  "type": "cxp_tool_scope",
+  "allowed_tools": ["process_refund", "lookup_order"],
+  "allowed_envs": ["staging", "prod-support"],
+  "max_amount_usd": 500,
+  "max_window_spend_usd": 1000,
+  "max_calls_per_window": 10,
+  "window_seconds": 300,
+  "require_human_quorum": false,
+  "arg_constraints": {
+    "process_refund": [
+      {
+        "path": "reason",
+        "op": "in",
+        "value": ["requested_by_customer", "duplicate"]
+      }
+    ]
+  }
+}
+</sourcecode>
+<ul>
+  <li><t>The grant's issuer is the JWT issuer; its subject is the key-binding <tt>cnf</tt> of the next hop, or of the mandate for the final hop.</t></li>
+  <li><t><tt>parent_grant_sha256</tt> is carried as the <tt>cxp_chain</tt> claim: the SHA-256 of the <xref target="RFC8785"/> canonical bytes of the parent JWT. It gives hash-linked auditability without inventing a second chain format.</t></li>
+  <li><t><tt>not_before</tt> and <tt>expires_at</tt> map to the standard JWT time claims. A verifier <bcp14>MUST</bcp14> apply the tighter of the token and the authorization-detail bounds.</t></li>
+  <li><t>The profile adds no claim namespace beyond <tt>cxp_tool_scope</tt> and <tt>cxp_chain</tt>. Anything else belongs in the profiled standards.</t></li>
+</ul>
+</section>
+<section anchor="sec-5-2">
+  <name>Lifecycle of a Chain</name>
+<t>A <tt>human</tt> root grant authorizes an <tt>ai-agent</tt> or <tt>ci-runner</tt>. That principal may sub-delegate, and each hop <bcp14>MUST</bcp14> narrow. Depth is bounded at 8 hops.</t>
+</section>
+<section anchor="sec-5-3">
+  <name>Monotonic Attenuation Invariant (<tt>child_scope</tt> is a subset of <tt>parent_scope</tt>)</name>
+<t>When a delegated principal creates a sub-delegation for a downstream principal, a Gate <bcp14>MUST</bcp14> reject the entire chain if ANY of the following fail. <tt>parent_scope</tt> and <tt>child_scope</tt> denote the <tt>cxp_tool_scope</tt> authorization details from the parent's and child's SD-JWT disclosures; issuer and subject are the JWT <tt>iss</tt> and key-binding <tt>cnf</tt>.</t>
+<ol>
+  <li><t>The child's <tt>cxp_chain</tt> claim <bcp14>MUST</bcp14> equal <tt>SHA-256(JCS(parent_grant))</tt>.</t></li>
+  <li><t>The child grant's issuer (<tt>iss</tt> and signing <tt>kid</tt>) <bcp14>MUST</bcp14> identify the parent grant's key-binding <tt>cnf</tt> subject.</t></li>
+  <li><t><tt>child_scope.allowed_tools</tt> <bcp14>MUST</bcp14> be a subset of <tt>parent_scope.allowed_tools</tt>.</t></li>
+  <li><t><tt>child_scope.allowed_envs</tt> <bcp14>MUST</bcp14> be a subset of <tt>parent_scope.allowed_envs</tt>.</t></li>
+  <li><t><tt>child_scope.max_amount_usd &lt;= parent_scope.max_amount_usd</tt>.</t></li>
+  <li><t><tt>child_scope.max_window_spend_usd &lt;= parent_scope.max_window_spend_usd</tt>.</t></li>
+  <li><t><tt>child_scope.max_calls_per_window &lt;= parent_scope.max_calls_per_window</tt>.</t></li>
+  <li><t><tt>child_scope.window_seconds &gt;= parent_scope.window_seconds</tt> (a positive integer; a child <bcp14>MUST NOT</bcp14> shorten the velocity window and erase parent spend history).</t></li>
+  <li><t>The child JWT <tt>nbf</tt> <bcp14>MUST</bcp14> be greater than or equal to the parent JWT <tt>nbf</tt>, and the child JWT <tt>exp</tt> <bcp14>MUST</bcp14> be less than or equal to the parent JWT <tt>exp</tt>.</t></li>
+  <li><t>If <tt>parent_scope.require_human_quorum === true</tt>, <tt>child_scope.require_human_quorum</tt> <bcp14>MUST</bcp14> remain <tt>true</tt>.</t></li>
+  <li><t>Every parent <tt>arg_constraints[tool]</tt> predicate in <tt>cxp_tool_scope</tt> for a retained tool <bcp14>MUST</bcp14> be preserved verbatim by the child (<xref target="sec-4-7" sectionFormat="of" format="default"/>).</t></li>
+  <li><t>Maximum chain depth <bcp14>MUST NOT</bcp14> exceed 8 hops.</t></li>
+</ol>
+<t>Root invariant: the root hop <bcp14>MUST</bcp14> be issued by a <tt>human</tt> principal and <bcp14>MUST</bcp14> carry a null <tt>cxp_chain</tt> claim; anything else is a malformed chain, not a runtime policy choice.</t>
+</section>
+<section anchor="sec-5-4">
+  <name>Attenuation is Checked at Issuance and at Use</name>
+<t>An implementation <bcp14>SHOULD</bcp14> refuse to sign a widening child grant, so that a misconfigured agent cannot even mint one. It <bcp14>MUST</bcp14> also re-check attenuation at verification: a verifier that trusts the issuing library has moved the security boundary into the attacker's process.</t>
+</section>
+<section anchor="sec-5-5">
+  <name>Payload Binding</name>
+<t>An Execution Mandate binds one invocation, not a capability. The gate <bcp14>MUST</bcp14> compute <tt>actual_sha256 = SHA-256(JCS(raw_payload))</tt> and compare it in constant time against <tt>mandate.mutation_sha256</tt>. Any single byte changed after signing <bcp14>MUST</bcp14> be rejected with <tt>payload_hash_mismatch</tt>.</t>
+<t>A server-bound Tool Policy Contract supplies:</t>
+<ul>
+  <li><t><strong>Required Arguments (<tt>requiredArgs</tt>)</strong>: dot-paths that <bcp14>MUST</bcp14> exist and be non-empty; omission fails closed (<tt>missing_required_arg:&lt;path&gt;</tt>).</t></li>
+  <li><t><strong>Explicit Monetary Extractor (<tt>monetary</tt>)</strong>:</t>
+    <ul>
+      <li><t><tt>path</tt>: the numeric argument; <tt>scale</tt>: the unit multiplier (<tt>0.01</tt> for minor-unit cents, <tt>1</tt> for whole units).</t></li>
+      <li><t><tt>currencyPath</tt> and <tt>allowedCurrencies</tt>: ISO-4217 validation, compared case-insensitively after uppercasing.</t></li>
+    </ul>
+  </li>
+  <li><t><strong>Explicit Environment Extractor (<tt>envPath</tt>, <tt>envRequired</tt>)</strong>: an explicit path, never a name-matching heuristic.</t></li>
+  <li><t><strong>Typed Argument Predicates (<tt>predicates</tt>)</strong>: the eleven deterministic operator names of <xref target="sec-4-3" sectionFormat="of" format="default"/> (extractors are separate constraints, not operators).</t></li>
+  <li><t><strong>Pluggable Policy Engine Hook</strong>: a deployment-defined policy engine <bcp14>MAY</bcp14> be consulted over the canonical arguments, and its denial is final.</t></li>
+</ul>
+<t>A gate <bcp14>MUST NOT</bcp14> infer a spend amount or an environment from argument field names. Where a tool policy contract is required and none is registered, the decision is a denial (<tt>unregistered_tool_contract:&lt;tool&gt;</tt>), not a best-effort guess.</t>
+</section>
+</section>
+<section anchor="sec-6">
+  <name>Principal Discovery and Trust State</name>
+<section anchor="sec-6-1">
+  <name>Typed Principal Discovery (<tt>/.well-known/cxp-principals.json</tt>)</name>
+<t>Issuers publish public keys and active circuit breakers at <tt>https://&lt;issuer&gt;/.well-known/cxp-principals.json</tt> with media type <tt>application/cxp-principals+json</tt>:</t>
+<sourcecode type="json">
+{
+  "v": "1.0",
+  "issuer": "https://sec.example.com",
+  "updated_at": "2026-12-09T12:00:00Z",
+  "keys": [
+    {
+      "kid": "org_human_sec_2026",
+      "principal_type": "human",
+      "alg": "ecdsa-p256",
+      "status": "active",
+      "not_before": "2026-01-01T00:00:00Z",
+      "not_after": "2027-01-01T00:00:00Z",
+      "public_keys": {
+        "ecdsa-p256": { "format": "spki-der-b64u", "key": "..." }
+      }
+    },
+    {
+      "kid": "org_agent_refund_01",
+      "principal_type": "ai-agent",
+      "alg": "hybrid-ecdsa-p256-mldsa65",
+      "status": "active",
+      "not_before": "2026-01-01T00:00:00Z",
+      "not_after": "2027-01-01T00:00:00Z",
+      "public_keys": {
+        "ecdsa-p256": { "format": "spki-der-b64u", "key": "..." },
+        "ml-dsa-65": { "format": "raw-b64u", "key": "..." }
+      }
+    }
+  ],
+  "circuit_breakers": [
+    {
+      "id": "cb_01",
+      "scope_type": "principal_type",
+      "target": "ai-agent",
+      "active": false,
+      "reason": null,
+      "tripped_at": null
+    }
+  ]
+}
+</sourcecode>
+<t>In the <tt>public_keys</tt> map, component labels <tt>ml-dsa-65</tt> and <tt>ml-dsa-87</tt> name the individual post-quantum public keys; they are not algorithm identifiers. Algorithm identifiers always use the <tt>mldsa65</tt>/<tt>mldsa87</tt> spelling of <xref target="sec-3-2" sectionFormat="of" format="default"/>.</t>
+<t>Machine principals (<tt>ai-agent</tt>, <tt>ci-runner</tt>, <tt>external-saas</tt>) and <tt>witness</tt> entries <bcp14>MUST</bcp14> declare <tt>alg: "hybrid-ecdsa-p256-mldsa65"</tt> (or <tt>"hybrid-ecdsa-p384-mldsa87"</tt> for CNSA 2.0 archival) and <bcp14>MUST</bcp14> include the corresponding <tt>ml-dsa-65</tt> / <tt>ml-dsa-87</tt> public key component alongside the classical one. A <tt>human</tt> entry <bcp14>MUST</bcp14> declare <tt>alg: "ecdsa-p256"</tt> with a hardware-held key; a verifier <bcp14>MUST</bcp14> reject a directory entry that violates the <xref target="sec-3-2" sectionFormat="of" format="default"/> matrix with <tt>principal_alg_not_permitted:&lt;principal_type&gt;:&lt;alg&gt;</tt>. Discovery documents do not advertise custody, because custody is not verifiable from a public key; the matrix is enforced at the gate.</t>
+</section>
+<section anchor="sec-6-2">
+  <name>Normative Principal Types</name>
+<t>Every key entry <bcp14>MUST</bcp14> declare one of five normative <tt>principal_type</tt> values:</t>
+<ul>
+  <li><t><tt>human</tt> - Human approver, policy owner, or break-glass operator.</t></li>
+  <li><t><tt>ai-agent</tt> - Autonomous AI agent or delegated sub-agent runtime.</t></li>
+  <li><t><tt>ci-runner</tt> - Automated build, test, or deployment runner.</t></li>
+  <li><t><tt>external-saas</tt> - Third-party SaaS control plane or external integration.</t></li>
+  <li><t><tt>witness</tt> - Independent transparency log co-signer.</t></li>
+</ul>
+</section>
+<section anchor="sec-6-3">
+  <name>Zero-Custody and SSRF Requirements</name>
+<ul>
+  <li><t>Discovery documents <bcp14>MUST</bcp14> NEVER contain private key fields (<tt>d</tt>, <tt>sk</tt>, <tt>privateKey</tt>, PEM <tt>PRIVATE KEY</tt>). Verifiers <bcp14>MUST</bcp14> reject any document leaking secret material.</t></li>
+  <li><t>Verifiers fetching remote discovery URLs <bcp14>MUST</bcp14> enforce HTTPS, reject private/loopback/link-local/metadata IP literals and DNS-rebinding resolutions, and enforce a strict 1 MB response ceiling.</t></li>
+  <li><t>Responses <bcp14>MUST</bcp14> include a strong <tt>ETag</tt> computed as an <xref target="RFC8785"/> canonical digest of the document and <tt>Cache-Control: public, max-age=5, stale-while-revalidate=30</tt> (supporting sub-5-second kill-switch propagation).</t></li>
+</ul>
+</section>
+<section anchor="sec-6-4">
+  <name>Zero-Downtime Key-Epoch State Machine</name>
+<t>Key statuses follow an <strong>irreversible</strong> state machine:</t>
+<t><tt>active</tt> -&gt; <tt>grace-period</tt> -&gt; <tt>revoked</tt> (or emergency <tt>active</tt> -&gt; <tt>revoked</tt>).</t>
+<ul>
+  <li><t><tt>revoked</tt> keys <bcp14>MUST</bcp14> NEVER return to <tt>active</tt> or <tt>grace-period</tt>.</t></li>
+  <li><t><tt>grace-period</tt> keys <bcp14>MUST NOT</bcp14> transition back to <tt>active</tt>.</t></li>
+  <li><t>Public key material and <tt>alg</tt> are immutable for a given <tt>kid</tt>.</t></li>
+</ul>
+</section>
+<section anchor="sec-6-5">
+  <name>Live vs. Archival Evaluation</name>
+<ul>
+  <li><t><strong>Live Execution Gate (<tt>mode: "live"</tt>)</strong>:</t>
+    <ul>
+      <li><t><tt>active</tt>: accepted within <tt>[not_before, not_after]</tt>.</t></li>
+      <li><t><tt>grace-period</tt>: accepted for in-flight execution finishing during the grace window; Gates <bcp14>SHOULD</bcp14> emit the optional <tt>X-CXP-Key-Status</tt> header with value <tt>grace-period</tt>.</t></li>
+      <li><t><tt>revoked</tt>: ALWAYS rejected immediately.</t></li>
+    </ul>
+  </li>
+  <li><t><strong>Archival Forensic Audit (<tt>mode: "archival"</tt>)</strong>:</t>
+    <ul>
+      <li><t><tt>revoked</tt> with <tt>revocation_reason === "superseded"</tt>: accepted if <tt>signature_ts</tt> falls inside <tt>[not_before, revoked_at]</tt>.</t></li>
+      <li><t><tt>revoked</tt> with <tt>revocation_reason === "key_compromise"</tt>: rejected at or after <tt>compromised_since</tt> (or <tt>revoked_at</tt> if unset).</t></li>
+    </ul>
+  </li>
+</ul>
+</section>
+<section anchor="sec-6-6">
+  <name>Surgical 5-Second Circuit Breakers and Offline Break-Glass</name>
+<t>A <tt>CircuitBreakerRule</tt> freezes live execution matching any of four surgical scopes:</t>
+<ul>
+  <li><t><tt>scope_type: "org"</tt> (<tt>target: "*"</tt>) - freezes all non-human principals in the org.</t></li>
+  <li><t><tt>scope_type: "principal_type"</tt> (<tt>target: "ai-agent" | "ci-runner" | "external-saas"</tt>) - freezes one executor class.</t></li>
+  <li><t><tt>scope_type: "kid"</tt> (<tt>target: "&lt;kid&gt;"</tt>) - freezes a single key immediately.</t></li>
+  <li><t><tt>scope_type: "tool"</tt> (<tt>target: "&lt;tool_name&gt;"</tt>) - freezes a specific MCP tool or API action across all agents.</t></li>
+</ul>
+<t>Even when an org or principal-class circuit breaker is tripped, or when the discovery origin is temporarily unreachable, a Gate configured with locally pinned <tt>break_glass_human_kids</tt> <bcp14>MUST</bcp14> allow execution if satisfied by the configured threshold of <tt>human</tt> signatures over the exact <tt>mutation_sha256</tt>.</t>
+</section>
+<section anchor="sec-6-7">
+  <name>Cumulative Velocity and Spend-Window Enforcement</name>
+<t>Before emitting <tt>ALLOW</tt>, a Gate enforcing a Delegation Grant with <tt>max_window_spend_usd</tt> or <tt>max_calls_per_window</tt> <bcp14>MUST</bcp14> atomically check:</t>
+<ol>
+  <li><t><tt>current_window_spend_usd + request.amount_usd &lt;= effective_scope.max_window_spend_usd</tt></t></li>
+  <li><t><tt>current_window_calls + 1 &lt;= effective_scope.max_calls_per_window</tt></t></li>
+</ol>
+<t>The velocity window is the grant's <tt>window_seconds</tt>; a child grant <bcp14>MUST NOT</bcp14> shorten it below its parent's (<xref target="sec-5-3" sectionFormat="of" format="default"/>). Atomicity of the velocity store is a deployment obligation; this profile specifies the required semantics, not a storage mechanism. Multi-replica production deployments <bcp14>SHOULD</bcp14> back the velocity store with a shared atomic store (e.g., a shared transactional store).</t>
+</section>
+</section>
+<section anchor="sec-7">
+  <name>Execution Receipts and Merkle Ledger</name>
+<section anchor="sec-7-1">
+  <name>Receipt Format</name>
+<t>Every Gate evaluation produces a deterministic <strong>Execution Receipt</strong> (<tt>application/cxp-receipt+json</tt>) containing ONLY non-custodial metadata and digests (never raw secrets or prompts). The <tt>decision</tt> member is exactly one of <tt>ALLOW</tt>, <tt>DENY</tt>, or shadow <tt>AUDIT_ONLY</tt>. The Gate signing key <bcp14>MUST</bcp14> satisfy the gate row of the <xref target="sec-3-2" sectionFormat="of" format="default"/> matrix; a verifier <bcp14>MUST</bcp14> reject a receipt whose gate-key algorithm is not hybrid. The example is:</t>
+<sourcecode type="json">
+{
+  "v": "1.0",
+  "receipt_id": "rcpt_01J9Z4...",
+  "ts": "2026-12-09T12:00:01Z",
+  "decision": "ALLOW",
+  "reason": "authorized_delegation",
+  "mode": "enforce",
+  "tool": "process_refund",
+  "env": "staging",
+  "amount_usd": 120,
+  "executor_kid": "agent_refund_bot_01",
+  "executor_type": "ai-agent",
+  "approver_kids": ["org_human_sec_2026"],
+  "mutation_sha256": "&lt;64-hex&gt;",
+  "mandate_sha256": "&lt;64-hex&gt;",
+  "gate_kid": "org_gate_2026",
+  "alg": "hybrid-ecdsa-p256-mldsa65",
+  "sigs": {
+    "ecdsa-p256": "&lt;base64url&gt;",
+    "ml-dsa-65": "&lt;base64url&gt;"
+  }
+}
+</sourcecode>
+<t>The <tt>reason</tt> field carries a stable code from the registry in <xref target="sec-8" sectionFormat="of" format="default"/>. A verifier <bcp14>MUST</bcp14> treat a code it does not recognize as a denial, and <bcp14>MUST NOT</bcp14> parse the accompanying prose.</t>
+<t><strong>Verification is offline.</strong> A verifier that holds the gate's public key, pinned out of band, <bcp14>MUST</bcp14> be able to verify a receipt with no network access and no discovery fetch. Discovery is a convenience for obtaining that key; it is never a precondition for verifying a receipt.</t>
+</section>
+<section anchor="sec-7-2">
+  <name>Merkle Commitment</name>
+<t>Receipts are committed into an <strong><xref target="RFC9162"/> domain-separated SHA-256 Merkle tree</strong>:</t>
+<ul>
+  <li><t>Leaf hash: <tt>SHA-256(0x00 || JCS(receipt))</tt></t></li>
+  <li><t>Internal node hash: <tt>SHA-256(0x01 || left_hash || right_hash)</tt></t></li>
+  <li><t>A Signed Tree Head (STH) commits to a <tt>(ledger_id, tree_size, root_hash)</tt> triple signed by the Gate over <tt>CXP-STH/1.0\n || JCS(sth_body)</tt>. Growth on one ledger is adjudicated by the consistency proofs defined in <xref target="RFC9162"/> Section 2.1.3; a verifier <bcp14>MUST</bcp14> verify the consistency proof before accepting a larger tree size for a previously pinned root.</t></li>
+</ul>
+</section>
+<section anchor="sec-7-3">
+  <name>Witness Co-Signature</name>
+<t>An STH <bcp14>MAY</bcp14> be co-signed by independent <tt>witness</tt> principals (<xref target="sec-6-2" sectionFormat="of" format="default"/>), which is what turns "tamper-evident" into "third-party-provable".</t>
+<t><strong>Signing input.</strong> A witness co-signature covers the <strong>exact same bytes</strong> as the Gate signature: <tt>CXP-STH/1.0\n || JCS(sth_body)</tt>, where <tt>sth_body</tt> is the STH with <tt>sigs</tt> removed. The witness signs the string in <tt>sth_body</tt> as published; a witness <bcp14>MUST NOT</bcp14> substitute its own <tt>kid</tt> or <tt>alg</tt> into the body it signs.</t>
+<t><strong>Co-signature record.</strong> Witness co-signatures are published alongside the STH as:</t>
+<sourcecode type="json">
+{
+  "kid": "witness_e1",
+  "alg": "hybrid-ecdsa-p256-mldsa65",
+  "sigs": { "ecdsa-p256": "...", "ml-dsa-65": "..." }
+}
+</sourcecode>
+<t><strong>Algorithm.</strong> A witness <bcp14>MUST</bcp14> use <tt>hybrid-ecdsa-p256-mldsa65</tt>, or <tt>hybrid-ecdsa-p384-mldsa87</tt> for CNSA 2.0 archival, per the <xref target="sec-3-2" sectionFormat="of" format="default"/> principal-class matrix. A verifier <bcp14>MUST</bcp14> reject a witness co-signature whose <tt>alg</tt> is not hybrid (<tt>principal_alg_not_permitted:witness:&lt;alg&gt;</tt>).</t>
+<t><strong>Role separation and eligibility.</strong> A witness <tt>kid</tt> <bcp14>MUST</bcp14> differ from the STH's gate <tt>kid</tt>, and a witness <bcp14>MUST</bcp14> be counted at most once. A verifier <bcp14>MUST NOT</bcp14> count a co-signature whose <tt>kid</tt> equals the gate <tt>kid</tt>, repeats an already-counted <tt>kid</tt>, whose <tt>alg</tt> is not hybrid, whose key is absent from the pinned set or carries a different <tt>alg</tt>, or whose signature fails. These are reported as diagnostics inside the rejection reason: <tt>witness_kid_reuses_gate_kid:&lt;kid&gt;</tt>, <tt>witness_kid_duplicated:&lt;kid&gt;</tt>, <tt>principal_alg_not_permitted:witness:&lt;alg&gt;</tt>, <tt>unknown_witness_key:&lt;kid&gt;</tt>, <tt>signer_alg_mismatch:&lt;kid&gt;</tt>, <tt>sth_witness_signature_invalid:&lt;kid&gt;</tt>. Ignoring rather than failing on an unattributable extra co-signature is deliberate: junk cannot manufacture validity, and rejecting on it would let a relay deny a legitimately co-signed head.</t>
+<t><strong>Quorum.</strong> A verifier <bcp14>MUST</bcp14> accept an STH only when at least <tt>quorum</tt> <strong>valid</strong> co-signatures from distinct witnesses verify, <tt>quorum</tt> defaulting to <strong>2 of 3</strong> and configurable per ledger. Otherwise it <bcp14>MUST</bcp14> fail closed with <tt>witness_quorum_unmet</tt>. Quorum is a property of the verifier's configured policy, never of an untrusted input.</t>
+<t><strong>Split view.</strong> Two STHs for the same <tt>ledger_id</tt> and <tt>tree_size</tt> with different <tt>root_hash</tt> are equivocation, not consensus. A verifier <bcp14>MUST</bcp14> reject both presentations with <tt>sth_split_view_detected</tt>, and <bcp14>SHOULD</bcp14> emit portable evidence containing: both heads, <tt>sth_sha256</tt> (the SHA-256 of each domain-separated signing input), the co-signatures published with each head, and the witness <tt>kid</tt>s that signed <strong>both</strong> roots. A witness appearing in that intersection has provably co-signed two histories at one tree size. Growth on the same ledger (<tt>tree_size</tt> differs) is not a split view and is adjudicated by a consistency proof.</t>
+<t><strong>Verification is offline.</strong> Witness verification <bcp14>MUST</bcp14> succeed with no network access and no discovery fetch, using pinned keys only.</t>
+<t><strong>Zero custody.</strong> Witnesses receive tree heads and digests. They <bcp14>MUST NOT</bcp14> be sent receipt bodies, payloads, prompts, or PII.</t>
+</section>
+</section>
+<section anchor="sec-8">
+  <name>Reason Registry</name>
+<section anchor="sec-8-1">
+  <name>Grammar and Semantics</name>
+<t>A receipt or log entry carrying a reason has the shape:</t>
+<sourcecode type="text">
+&lt;stable_code&gt;[:&lt;detail&gt;[:&lt;detail&gt;]]
+</sourcecode>
+<t>An evaluator <bcp14>MAY</bcp14> report more than one reason for a decision. When it does, the reasons <bcp14>MUST</bcp14> be ordered by the sequence in which the corresponding checks were evaluated, and the first entry <bcp14>MUST</bcp14> be the check that determined the outcome.</t>
+<t>Reason codes <bcp14>MUST NOT</bcp14> be localised. Human-readable prose belongs in a separate field. A consumer <bcp14>MUST</bcp14> compare the stable code exactly, never case-insensitively and never by substring.</t>
+<t>A detail suffix <bcp14>MAY</bcp14> carry a path, key identifier, currency, or tool name, but <bcp14>MUST NOT</bcp14> carry argument values, prompts, tokens, or any other payload content. Emitters <bcp14>MUST</bcp14> bound and sanitise detail suffixes, and consumers <bcp14>MUST NOT</bcp14> infer a decision from human-readable prose.</t>
+<t>Implementations <bcp14>MUST</bcp14> treat any code not listed here as a denial, never as an allow.</t>
+</section>
+<section anchor="sec-8-2">
+  <name>Registry</name>
+<t>The initial registry is listed by namespace. A code is the unit of registration; a detail suffix is not.</t>
+<section anchor="sec-8-2-1">
+  <name>Payload and contract binding</name>
+<table anchor="tbl-4">
+  <name>Reason codes: Payload and contract binding</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>payload_hash_mismatch</tt></td>
+      <td>The canonical digest of the presented payload differs from the bound <tt>mutation_sha256</tt></td>
+    </tr>
+    <tr>
+      <td><tt>missing_required_arg:&lt;path&gt;</tt></td>
+      <td>A <tt>requiredArgs</tt> path is absent, null, or an empty string</td>
+    </tr>
+    <tr>
+      <td><tt>missing_required_monetary_arg:&lt;path&gt;</tt></td>
+      <td>A monetary extractor path is absent or null</td>
+    </tr>
+    <tr>
+      <td><tt>missing_required_currency_arg:&lt;path&gt;</tt></td>
+      <td>A currency allowlist is configured and the currency path is absent</td>
+    </tr>
+    <tr>
+      <td><tt>missing_required_env_arg:&lt;path&gt;</tt></td>
+      <td>A required environment path is absent</td>
+    </tr>
+    <tr>
+      <td><tt>invalid_monetary_arg:&lt;path&gt;</tt></td>
+      <td>A monetary value is not a finite, non-negative number</td>
+    </tr>
+    <tr>
+      <td><tt>unregistered_tool_contract:&lt;tool&gt;</tt></td>
+      <td>A policy contract is required and none is registered for the tool</td>
+    </tr>
+    <tr>
+      <td><tt>invalid_mandate_timestamps</tt></td>
+      <td><tt>ts</tt> or <tt>expires_at</tt> is missing, unparsable, or expiry precedes issuance</td>
+    </tr>
+    <tr>
+      <td><tt>profile_version_unsupported</tt></td>
+      <td>A body <tt>v</tt>, domain-separator version, or <tt>X-CXP-Version</tt> disagrees with the profile version</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-8-2-2">
+  <name>Effective scope</name>
+<table anchor="tbl-5">
+  <name>Reason codes: Effective scope</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>tool_not_allowed</tt></td>
+      <td>The tool is outside the effective scope</td>
+    </tr>
+    <tr>
+      <td><tt>env_not_allowed</tt></td>
+      <td>The environment is outside the effective scope</td>
+    </tr>
+    <tr>
+      <td><tt>amount_cap_exceeded</tt></td>
+      <td>A single call exceeds <tt>max_amount_usd</tt></td>
+    </tr>
+    <tr>
+      <td><tt>currency_not_allowed:&lt;ISO4217&gt;</tt></td>
+      <td>The currency is outside <tt>allowedCurrencies</tt>, after uppercasing</td>
+    </tr>
+    <tr>
+      <td><tt>velocity_spend_cap_exceeded</tt></td>
+      <td>Committing the call would exceed <tt>max_window_spend_usd</tt></td>
+    </tr>
+    <tr>
+      <td><tt>velocity_call_cap_exceeded</tt></td>
+      <td>Committing the call would exceed <tt>max_calls_per_window</tt></td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-8-2-3">
+  <name>Argument constraints</name>
+<table anchor="tbl-6">
+  <name>Reason codes: Argument constraints</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>policy_predicate_failed:&lt;path&gt;:&lt;op&gt;</tt></td>
+      <td>A typed predicate failed; <tt>&lt;op&gt;</tt> is one of the operators defined in <xref target="sec-4-3" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td><tt>policy_predicate_unsupported:&lt;path&gt;</tt></td>
+      <td>The predicate names an operator outside the vocabulary</td>
+    </tr>
+    <tr>
+      <td><tt>policy_normalize_unsupported:&lt;path&gt;</tt></td>
+      <td>The predicate names an unknown <tt>normalize</tt> value</td>
+    </tr>
+    <tr>
+      <td><tt>custom_policy_denied:&lt;tool&gt;</tt></td>
+      <td>A deployment-defined external policy hook returned a denial</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-8-2-4">
+  <name>Delegation</name>
+<table anchor="tbl-7">
+  <name>Reason codes: Delegation</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>unknown_delegation_issuer:&lt;kid&gt;</tt></td>
+      <td>A chain hop names an issuer absent from the directory</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_root_must_be_human</tt></td>
+      <td>The root hop's issuer is not a <tt>human</tt> principal</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_root_invalid_parent</tt></td>
+      <td>The root hop carries a non-null <tt>parent_grant_sha256</tt></td>
+    </tr>
+    <tr>
+      <td><tt>delegation_parent_hash_mismatch</tt></td>
+      <td><tt>parent_grant_sha256</tt> does not equal <tt>SHA-256(JCS(parent_grant))</tt></td>
+    </tr>
+    <tr>
+      <td><tt>delegation_subject_chain_broken</tt></td>
+      <td>A hop's issuer is not the previous hop's subject</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_subject_mismatch</tt></td>
+      <td>The leaf subject is not the mandate executor</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_chain_too_deep</tt></td>
+      <td>The chain exceeds the depth bound</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_expired_or_not_yet_valid</tt></td>
+      <td>A hop falls outside its own validity window</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_invalid_timestamps</tt></td>
+      <td>A hop's timestamps are unparsable</td>
+    </tr>
+    <tr>
+      <td><tt>delegation_widening_violation[:detail]</tt></td>
+      <td>Any monotonic-attenuation rule fails; the optional detail names the rule</td>
+    </tr>
+    <tr>
+      <td><tt>invalid_delegation_signature:&lt;kid&gt;</tt></td>
+      <td>A hop signature fails under its issuer key</td>
+    </tr>
+    <tr>
+      <td><tt>downgrade_forbidden</tt></td>
+      <td>A hop uses a weaker algorithm than the hop that authorizes it</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-8-2-5">
+  <name>Replay, time, and signer state</name>
+<table anchor="tbl-8">
+  <name>Reason codes: Replay, time, and signer state</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>mandate_expired</tt></td>
+      <td>The evaluation time is past <tt>expires_at</tt></td>
+    </tr>
+    <tr>
+      <td><tt>mandate_future_timestamp</tt></td>
+      <td><tt>ts</tt> is ahead of the gate clock beyond the permitted skew</td>
+    </tr>
+    <tr>
+      <td><tt>mandate_replay_detected</tt></td>
+      <td>The <tt>(executor_kid, nonce)</tt> pair was already consumed</td>
+    </tr>
+    <tr>
+      <td><tt>ai_agent_requires_delegation_grant</tt></td>
+      <td>A machine executor presents no chain and no break-glass authority</td>
+    </tr>
+    <tr>
+      <td><tt>human_quorum_required</tt></td>
+      <td>Policy requires human approval and none verified</td>
+    </tr>
+    <tr>
+      <td><tt>missing_executor_signature</tt></td>
+      <td>The mandate is not signed by the declared executor</td>
+    </tr>
+    <tr>
+      <td><tt>unknown_signer_kid:&lt;kid&gt;</tt></td>
+      <td>An approval names a key absent from the directory</td>
+    </tr>
+    <tr>
+      <td><tt>invalid_mandate_signature:&lt;kid&gt;</tt></td>
+      <td>An approval signature fails under its directory key</td>
+    </tr>
+    <tr>
+      <td><tt>signer_alg_mismatch:&lt;kid&gt;</tt></td>
+      <td>The directory <tt>alg</tt> differs from the signature <tt>alg</tt></td>
+    </tr>
+    <tr>
+      <td><tt>principal_alg_not_permitted:&lt;type&gt;:&lt;alg&gt;</tt></td>
+      <td>The algorithm is not permitted for that principal class</td>
+    </tr>
+    <tr>
+      <td><tt>key_revoked</tt>, <tt>key_compromised</tt>, <tt>key_revoked_archival</tt></td>
+      <td>The signing key is not acceptable in the current evaluation mode</td>
+    </tr>
+    <tr>
+      <td><tt>key_not_yet_valid</tt>, <tt>key_expired</tt>, <tt>invalid_key_epoch_window</tt></td>
+      <td>The signing key falls outside its epoch</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-8-2-6">
+  <name>Trust state and decision reasons</name>
+<table anchor="tbl-9">
+  <name>Reason codes: Trust state and decision reasons</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>circuit_breaker_tripped:&lt;scope_type&gt;:&lt;target&gt;</tt></td>
+      <td>An active breaker matches the org, principal class, key, or tool</td>
+    </tr>
+    <tr>
+      <td><tt>authorized_delegation</tt></td>
+      <td>Permit: the call is covered by an attenuated delegation chain</td>
+    </tr>
+    <tr>
+      <td><tt>authorized_quorum</tt></td>
+      <td>Permit: the call carries the required distinct approvals</td>
+    </tr>
+    <tr>
+      <td><tt>authorized_break_glass_quorum</tt></td>
+      <td>Permit: an offline human break-glass quorum overrides an active breaker</td>
+    </tr>
+    <tr>
+      <td><tt>audit_would_block:&lt;reason&gt;</tt></td>
+      <td>Shadow-audit diagnostic only; the call is forwarded, not denied</td>
+    </tr>
+  </tbody>
+</table>
+<t>A receipt records the decision separately from the reason, so the permit reasons above appear in receipts with <tt>decision</tt> of <tt>ALLOW</tt>, not as denials.</t>
+</section>
+<section anchor="sec-8-2-7">
+  <name>Witness and ledger integrity</name>
+<table anchor="tbl-10">
+  <name>Reason codes: Witness and ledger integrity</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Emitted when</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>unknown_witness_key:&lt;kid&gt;</tt></td>
+      <td>A co-signature names a witness absent from the pinned set</td>
+    </tr>
+    <tr>
+      <td><tt>witness_kid_duplicated:&lt;kid&gt;</tt></td>
+      <td>The same witness is counted twice</td>
+    </tr>
+    <tr>
+      <td><tt>witness_kid_reuses_gate_kid:&lt;kid&gt;</tt></td>
+      <td>A witness reuses the tree head's gate key identifier</td>
+    </tr>
+    <tr>
+      <td><tt>sth_witness_signature_invalid:&lt;kid&gt;</tt></td>
+      <td>A witness co-signature fails verification</td>
+    </tr>
+    <tr>
+      <td><tt>witness_quorum_unmet</tt></td>
+      <td>Fewer than the configured number of distinct valid co-signatures verified</td>
+    </tr>
+    <tr>
+      <td><tt>gate_kid_mismatch</tt></td>
+      <td>A receipt names a gate key other than the pinned one</td>
+    </tr>
+    <tr>
+      <td><tt>gate_alg_mismatch</tt></td>
+      <td>A receipt's algorithm differs from the pinned gate key</td>
+    </tr>
+    <tr>
+      <td><tt>sth_signature_invalid</tt></td>
+      <td>A signed tree head fails under the pinned gate key</td>
+    </tr>
+    <tr>
+      <td><tt>sth_split_view_detected</tt></td>
+      <td>Two heads for one ledger and tree size carry different roots</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+</section>
+<section anchor="sec-8-3">
+  <name>Extension Policy</name>
+<t>The registry is append-only. A code, once published, <bcp14>MUST NOT</bcp14> be reused for a different meaning and <bcp14>MUST NOT</bcp14> be removed; it <bcp14>MAY</bcp14> be marked deprecated.</t>
+<t>Private or experimental codes <bcp14>MUST</bcp14> use the form <tt>x-&lt;org&gt;-&lt;slug&gt;</tt>, where <tt>&lt;org&gt;</tt> is a lowercase alphanumeric vendor or project token. A conforming implementation <bcp14>MUST NOT</bcp14> emit a private code unless explicitly configured to do so, and <bcp14>MUST</bcp14> treat an unconfigured private code as a denial.</t>
+<t>Adding a public code requires a specification that states the condition precisely enough for two independent implementations to agree.</t>
+</section>
+</section>
+<section anchor="sec-9">
+  <name>IANA Considerations</name>
+<t>This document requests IANA to create a "CXP (Cryptographic eXecution Profile)" registry group containing:</t>
+<ul>
+  <li><t>A "CXP Reason Codes" registry with registration policy "Specification Required" <xref target="RFC8126"/> and Designated Expert review. Columns are Value, Description, and Reference. The initial contents are <xref target="sec-8-2" sectionFormat="of" format="default"/>. Registration requests <bcp14>MUST</bcp14> include the stable code, a precise statement of the condition under which it is emitted, and a reference to a stable specification. The Designated Expert <bcp14>MUST</bcp14> verify that the code is not reused, does not collide with the <tt>x-&lt;org&gt;-&lt;slug&gt;</tt> private-use namespace, and has a precise, implementable condition. Private-use codes in the form <tt>x-&lt;org&gt;-&lt;slug&gt;</tt> are not registered and <bcp14>MUST NOT</bcp14> collide with registered codes.</t></li>
+  <li><t>A "CXP Algorithm Identifiers" registry with registration policy "Specification Required" <xref target="RFC8126"/> and Designated Expert review. Columns are Algorithm Identifier, Primitive(s), Verification Semantics, and Reference. The initial contents are <xref target="sec-3-2" sectionFormat="of" format="default"/>. The Designated Expert <bcp14>MUST</bcp14> verify that the registration states the permitted principal roles and verification semantics unambiguously.</t></li>
+</ul>
+<t>This document also requests IANA to register the following:</t>
+<ul>
+  <li><t>The media types <tt>application/cxp-principals+json</tt> and <tt>application/cxp-receipt+json</tt> in the "Media Types" registry <xref target="RFC6838"/>, using the following template:</t></li>
+</ul>
+<ul>
+  <li><t>The well-known URI <tt>/.well-known/cxp-principals.json</tt> in the "Well-Known URIs" registry <xref target="RFC8615"/>, using the following registration template:</t></li>
+</ul>
+<ul>
+  <li><t>The HTTP header fields <tt>X-CXP-Version</tt>, <tt>X-CXP-Mandate-SHA256</tt>, <tt>X-CXP-Principal</tt>, and <tt>X-CXP-Key-Status</tt> in the "HTTP Field Name" registry <xref target="RFC9110"/>, using the registration template defined there (Field Name, Status, Reference, Comments). Each field has status "permanent" and references this document (Sections 6.5 and 10). These names are retained for compatibility with existing implementations; the <tt>X-</tt> prefix is not deprecated here for interoperability reasons <xref target="RFC6648"/>.</t></li>
+</ul>
+<ul>
+  <li><t>The authorization detail type <tt>cxp_tool_scope</tt> in the "OAuth Authorization Detail Types" registry defined by <xref target="RFC9396"/>, with this document (<xref target="sec-5-1" sectionFormat="of" format="default"/>) as the specification reference.</t></li>
+</ul>
+<ul>
+  <li><t>The JWT claim name <tt>cxp_chain</tt> in the "JSON Web Token Claims" registry defined by <xref target="RFC7519"/>. Claim Description: parent grant SHA-256 chain value; Change Controller: Sean Chambers, security@cxp.dev; Reference: this document, <xref target="sec-5-1" sectionFormat="of" format="default"/>.</t></li>
+</ul>
+</section>
+<section anchor="sec-10">
+  <name>Transport and MCP</name>
+<ul>
+  <li><t><strong>MCP <tt>stdio</tt> and Streamable HTTP</strong>: Gates <bcp14>MUST</bcp14> transparently pass through non-mutating MCP lifecycle and discovery methods (<tt>initialize</tt>, <tt>notifications/&lt;method&gt;</tt>, <tt>ping</tt>, <tt>tools/list</tt>, <tt>resources/list</tt>, <tt>prompts/list</tt>), as well as Streamable HTTP <tt>GET</tt> (SSE) and <tt>DELETE</tt> (session teardown), preserving <tt>Mcp-Session-Id</tt>.</t></li>
+  <li><t><strong>Shadow Audit Mode (<tt>--mode audit</tt>)</strong>: Unsigned <tt>tools/call</tt> frames <bcp14>MUST</bcp14> be forwarded upstream with zero disruption while emitting <tt>AUDIT_ONLY</tt> receipts and an Audit Report that states what <tt>enforce</tt> would have blocked.</t></li>
+  <li><t><strong>Compact HTTP Headers (<tt>&lt;= 181 B</tt>)</strong>: With detached envelopes (mandatory for hybrid suites, whose signature sets do not fit a header), callers transmit compact pointer headers alongside a companion JSON envelope or the MCP <tt>params._meta</tt> member <tt>cxp_mandate</tt>: <tt>X-CXP-Version</tt> carries the profile version (<tt>1.0</tt>); <tt>X-CXP-Mandate-SHA256</tt> carries the lowercase hex SHA-256 of the <xref target="RFC8785"/> canonical mandate body; and <tt>X-CXP-Principal</tt> carries the executor <tt>kid</tt>. A body <tt>v</tt>, a domain-separator version, and <tt>X-CXP-Version</tt> that disagree <bcp14>MUST</bcp14> be rejected with <tt>profile_version_unsupported</tt>. The 181-byte combined budget is a deployment constraint chosen to leave room under common 8 KB proxy header limits alongside cookies and authorization headers; deployments with smaller limits <bcp14>MUST</bcp14> shorten their identifiers. Implementations <bcp14>MUST NOT</bcp14> stuff hybrid signature sets into proxy headers; that is what produces 4-8 KB WAF and proxy header bloat.</t></li>
+</ul>
+</section>
+<section anchor="sec-11">
+  <name>Security Considerations</name>
+<ul>
+  <li><t><strong>Bounded blast radius under prompt injection.</strong> Under the trust assumptions of <xref target="sec-6-6" sectionFormat="of" format="default"/> and the key-custody assumptions above, an injected runtime can sign only within its delegated cap. It cannot mint a <tt>human</tt> root grant from keys it does not hold, and it cannot widen scope or omit a required monetary field. Cumulative velocity caps hold only when the Gate's atomic velocity store enforces them.</t></li>
+  <li><t><strong>Algorithm downgrade.</strong> <xref target="sec-3-3" sectionFormat="of" format="default"/> closes strip-the-PQ-hop attacks. It is the reason the matrix is keyed on principal class rather than on a global default: a single global default would have to be either unusable for hardware humans or too weak for software agents.</t></li>
+  <li><t><strong>Mandate replay.</strong> Every mandate <bcp14>MUST</bcp14> carry a high-entropy single-use <tt>nonce</tt> (&gt;= 16 random bytes) and a short TTL (recommended &lt;= 300 s). Gates <bcp14>MUST</bcp14> reject a previously seen <tt>(executor_kid, nonce)</tt> pair. Replay state and consumption <bcp14>MUST</bcp14> be atomic.</t></li>
+  <li><t><strong>TOCTOU between approval and execution.</strong> The payload digest binds the exact bytes. An approver who approves a diff, a plan, or a prompt has not approved the tool call that follows; this profile requires the latter.</t></li>
+  <li><t><strong>Zero custody.</strong> Gates verify public keys only. Private signing keys and upstream credentials <bcp14>MUST</bcp14> remain inside customer-controlled KMS/HSM or VPC boundaries.</t></li>
+  <li><t><strong>Verifier must not trust the issuer's library.</strong> Attenuation, non-downgrade, and payload binding <bcp14>MUST</bcp14> be re-checked at verification time (<xref target="sec-5-4" sectionFormat="of" format="default"/>).</t></li>
+  <li><t><strong>Reason codes.</strong> Every denial reports a code from <xref target="sec-8" sectionFormat="of" format="default"/>. An unrecognized code <bcp14>MUST</bcp14> be treated as a denial, so that a newer emitter cannot talk an older verifier into an allow. Detail-suffix restrictions are normative in <xref target="sec-8-1" sectionFormat="of" format="default"/>; consumers <bcp14>MUST NOT</bcp14> infer a decision from human-readable prose or compare codes case-insensitively or by substring.</t></li>
+  <li><t><strong>Circuit-Breaker Latency.</strong> Discovery responses <bcp14>SHOULD</bcp14> set <tt>max-age=5</tt> and Gates <bcp14>MAY</bcp14> subscribe to push invalidation events for sub-second freeze propagation.</t></li>
+  <li><t><strong>Trust bootstrap of the discovery document.</strong> <tt>/.well-known/cxp-principals.json</tt> is fetched over HTTPS from an origin whose DNS resolution is not authenticated by this profile. First contact is therefore trust-on-first-use over DNS and TLS: a compromised resolver, registrar, or CA path can substitute an entire directory. The mitigations are structural, not aspirational: pin the gate key (<xref target="sec-7-1" sectionFormat="of" format="default"/>) and the witness keys (<xref target="sec-7-3" sectionFormat="of" format="default"/>) out of band, record key epochs, and require witness-signed tree heads for any claim that must outlive the origin. Discovery is a revocation accelerator, never the root of trust.</t></li>
+  <li><t><strong>Audit Privacy.</strong> Receipts and Merkle leaves <bcp14>MUST</bcp14> store <tt>mutation_sha256</tt> digests rather than raw PII, prompts, or secrets so third-party witnesses and auditors can verify integrity under strict zero-custody guarantees.</t></li>
+  <li><t><strong>Witness Co-signature Limits.</strong> Witness quorum proves that independent parties saw a root, not that a receipt describes a correct business outcome. Split-view detection (<xref target="sec-7-3" sectionFormat="of" format="default"/>) requires the verifier or a witness to hold both heads; it does not by itself guarantee that every witness compares heads with its peers.</t></li>
+  <li><t><strong>Fail closed on every ambiguous input.</strong> Missing paths, wrong types, unparsable numbers, unknown operators, and unknown predicate shapes all deny. There is no permissive default.</t></li>
+  <li><t><strong>Prototype traversal.</strong> Path resolution <bcp14>MUST</bcp14> operate on own properties only and <bcp14>MUST</bcp14> reject <tt>__proto__</tt>, <tt>constructor</tt>, and <tt>prototype</tt> segments. Otherwise a crafted argument object can make a path resolve to inherited data.</t></li>
+  <li><t><strong>Regular expression denial of service.</strong> Patterns come from the policy, not the request, so the request cannot inject a catastrophic pattern. Implementations <bcp14>SHOULD</bcp14> still bound evaluation time and pattern length (<bcp14>RECOMMENDED</bcp14> cap: 1024 characters), <bcp14>MUST</bcp14> fail closed on uncompilable patterns, and <bcp14>MUST NOT</bcp14> compile a request-supplied pattern. A very long argument value can make an expensive pattern slow; implementations <bcp14>SHOULD</bcp14> bound the length of a value before matching.</t></li>
+  <li><t><strong>Case handling.</strong> Currency comparison is case-insensitive by design; every other comparison is exact. Do not "helpfully" lowercase strings before comparison.</t></li>
+  <li><t><strong>Constraint drift.</strong> Constraints are part of the authorization object. A constraint that is silently dropped by a later hop is a widening, which Sections 4.7 and 5.3 forbid.</t></li>
+  <li><t><strong>Key compromise and residual risk.</strong> A compromised Gate signing key can forge receipts and tree heads; a compromised witness key can co-sign a false head and may satisfy quorum if enough witnesses are compromised; a compromised hardware human token can mint or approve within its validity window. Pin keys out of band, revoke through discovery and circuit breakers, and require witness quorum for claims that must outlive the origin.</t></li>
+  <li><t><strong>Receipt and STH replay.</strong> Receipts and STHs carry no replay state of their own. Replay is not an authorization bypass for offline forensic verification because a receipt is evidence about a past decision, not a bearer credential; live authorization replay is prevented only by single-use mandate nonces.</t></li>
+  <li><t><strong>Post-quantum transitions.</strong> Single <tt>ed25519</tt>, single <tt>mldsa65</tt>, and single <tt>mldsa87</tt> identifiers are not accepted for machine principals or witnesses. Hybrid signatures are verified under strict logical AND; partial verification <bcp14>MUST</bcp14> fail closed. <tt>ecdsa-p256</tt> remains the sole exception for hardware-bound human approval.</t></li>
+  <li><t><strong>What this profile does not protect against.</strong> It does not protect against a compromised Gate, colluding or compromised witnesses, a compromised human token, a malicious resource server that ignores Gate decisions, or discovery endpoint compromise beyond the bootstrap mitigations above.</t></li>
+</ul>
+</section>
+<section anchor="sec-12">
+  <name>Privacy Considerations</name>
+<t>Receipts and Merkle leaves <bcp14>MUST</bcp14> store <tt>mutation_sha256</tt> and <tt>mandate_sha256</tt> digests rather than raw prompts, payloads, or secrets. Witnesses receive tree heads and digests only and <bcp14>MUST NOT</bcp14> receive receipt bodies, payloads, prompts, or PII (<xref target="sec-7-3" sectionFormat="of" format="default"/>).</t>
+<t>The profile nevertheless exposes metadata. Ledger entries, STH timestamps, <tt>ledger_id</tt>, tree sizes, and <tt>kid</tt> identifiers can reveal call frequency, timing, tool usage patterns, and organizational key structure to witnesses and auditors. Optional <tt>X-CXP-Key-Status</tt> telemetry and shadow-audit Audit Reports disclose additional operational state. Deployments <bcp14>SHOULD</bcp14> minimise identifier entropy that identifies a person, restrict witness access to the minimum digest set, and treat discovery documents as public operational data. No endpoint defined here accepts or stores customer private keys, cloud credentials, raw credentials, or raw model prompts and payloads.</t>
+</section>
+<section anchor="sec-13">
+  <name>Acknowledgements</name>
+<t>The author thanks the CXP implementers and conformance-suite contributors who tested the argument-constraint vocabulary, algorithm matrix, witness co-signature, and reason registry.</t>
+</section>
+</middle>
+<back>
+<references>
+  <name>References</name>
+  <references>
+    <name>Normative References</name>
+    <reference anchor="RFC2119" target="https://www.rfc-editor.org/info/rfc2119">
+    <front>
+      <title>Key words for use in RFCs to Indicate Requirement Levels</title>
+      <author fullname="S. Bradner" initials="S." surname="Bradner"/>
+      <date month="March" year="1997"/>
+    </front>
+    <seriesInfo name="BCP" value="14"/>
+    <seriesInfo name="RFC" value="2119"/>
+    <seriesInfo name="DOI" value="10.17487/RFC2119"/>
+  </reference>
+    <reference anchor="RFC8174" target="https://www.rfc-editor.org/info/rfc8174">
+    <front>
+      <title>Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words</title>
+      <author fullname="B. Leiba" initials="B." surname="Leiba"/>
+      <date month="May" year="2017"/>
+    </front>
+    <seriesInfo name="BCP" value="14"/>
+    <seriesInfo name="RFC" value="8174"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8174"/>
+  </reference>
+    <reference anchor="RFC8785" target="https://www.rfc-editor.org/info/rfc8785">
+    <front>
+      <title>JSON Canonicalization Scheme (JCS)</title>
+      <author fullname="A. Rundgren" initials="A." surname="Rundgren"/>
+      <author fullname="B. Jordan" initials="B." surname="Jordan"/>
+      <author fullname="S. Erdtman" initials="S." surname="Erdtman"/>
+      <date month="June" year="2020"/>
+    </front>
+    <seriesInfo name="RFC" value="8785"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8785"/>
+  </reference>
+    <reference anchor="RFC9396" target="https://www.rfc-editor.org/info/rfc9396">
+    <front>
+      <title>OAuth 2.0 Rich Authorization Requests</title>
+      <author fullname="T. Lodderstedt" initials="T." surname="Lodderstedt"/>
+      <author fullname="J. Richer" initials="J." surname="Richer"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <date month="May" year="2023"/>
+    </front>
+    <seriesInfo name="RFC" value="9396"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9396"/>
+  </reference>
+    <reference anchor="RFC7523" target="https://www.rfc-editor.org/info/rfc7523">
+    <front>
+      <title>JSON Web Token (JWT) Profile for OAuth 2.0 Client Authentication and Authorization Grants</title>
+      <author fullname="M. Jones" initials="M." surname="Jones"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <author fullname="C. Mortimore" initials="C." surname="Mortimore"/>
+      <date month="May" year="2015"/>
+    </front>
+    <seriesInfo name="RFC" value="7523"/>
+    <seriesInfo name="DOI" value="10.17487/RFC7523"/>
+  </reference>
+    <reference anchor="RFC7519" target="https://www.rfc-editor.org/info/rfc7519">
+    <front>
+      <title>JSON Web Token (JWT)</title>
+      <author fullname="M. Jones" initials="M." surname="Jones"/>
+      <author fullname="J. Bradley" initials="J." surname="Bradley"/>
+      <author fullname="N. Sakimura" initials="N." surname="Sakimura"/>
+      <date month="May" year="2015"/>
+    </front>
+    <seriesInfo name="RFC" value="7519"/>
+    <seriesInfo name="DOI" value="10.17487/RFC7519"/>
+  </reference>
+    <reference anchor="RFC9901" target="https://www.rfc-editor.org/info/rfc9901">
+    <front>
+      <title>Selective Disclosure for JSON Web Tokens</title>
+      <author fullname="D. Fett" initials="D." surname="Fett"/>
+      <author fullname="K. Yasuda" initials="K." surname="Yasuda"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <date month="November" year="2025"/>
+    </front>
+    <seriesInfo name="RFC" value="9901"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9901"/>
+  </reference>
+    <reference anchor="RFC9162" target="https://www.rfc-editor.org/info/rfc9162">
+    <front>
+      <title>Certificate Transparency Version 2.0</title>
+      <author fullname="B. Laurie" initials="B." surname="Laurie"/>
+      <author fullname="E. Messeri" initials="E." surname="Messeri"/>
+      <author fullname="R. Stradling" initials="R." surname="Stradling"/>
+      <date month="December" year="2021"/>
+    </front>
+    <seriesInfo name="RFC" value="9162"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9162"/>
+  </reference>
+    <reference anchor="RFC8126" target="https://www.rfc-editor.org/info/rfc8126">
+    <front>
+      <title>Guidelines for Writing an IANA Considerations Section in RFCs</title>
+      <author fullname="M. Cotton" initials="M." surname="Cotton"/>
+      <author fullname="B. Leiba" initials="B." surname="Leiba"/>
+      <author fullname="T. Narten" initials="T." surname="Narten"/>
+      <date month="June" year="2017"/>
+    </front>
+    <seriesInfo name="BCP" value="26"/>
+    <seriesInfo name="RFC" value="8126"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8126"/>
+  </reference>
+    <reference anchor="RFC6838" target="https://www.rfc-editor.org/info/rfc6838">
+    <front>
+      <title>Media Type Specifications and Registration Procedures</title>
+      <author fullname="N. Freed" initials="N." surname="Freed"/>
+      <author fullname="J. Klensin" initials="J." surname="Klensin"/>
+      <author fullname="T. Hansen" initials="T." surname="Hansen"/>
+      <date month="January" year="2013"/>
+    </front>
+    <seriesInfo name="BCP" value="13"/>
+    <seriesInfo name="RFC" value="6838"/>
+    <seriesInfo name="DOI" value="10.17487/RFC6838"/>
+  </reference>
+    <reference anchor="RFC8615" target="https://www.rfc-editor.org/info/rfc8615">
+    <front>
+      <title>Well-Known Uniform Resource Identifiers (URIs)</title>
+      <author fullname="M. Nottingham" initials="M." surname="Nottingham"/>
+      <date month="May" year="2019"/>
+    </front>
+    <seriesInfo name="RFC" value="8615"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8615"/>
+  </reference>
+    <reference anchor="RFC9110" target="https://www.rfc-editor.org/info/rfc9110">
+    <front>
+      <title>HTTP Semantics</title>
+      <author fullname="R. Fielding" initials="R." surname="Fielding" role="editor"/>
+      <author fullname="M. Nottingham" initials="M." surname="Nottingham" role="editor"/>
+      <author fullname="J. Reschke" initials="J." surname="Reschke" role="editor"/>
+      <date month="June" year="2022"/>
+    </front>
+    <seriesInfo name="STD" value="97"/>
+    <seriesInfo name="RFC" value="9110"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9110"/>
+  </reference>
+    <reference anchor="RFC9485" target="https://www.rfc-editor.org/info/rfc9485">
+    <front>
+      <title>I-Regexp: An Interoperable Regular Expression Format</title>
+      <author fullname="C. Bormann" initials="C." surname="Bormann"/>
+      <author fullname="T. Bray" initials="T." surname="Bray"/>
+      <date month="October" year="2023"/>
+    </front>
+    <seriesInfo name="RFC" value="9485"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9485"/>
+  </reference>
+    <reference anchor="FIPS204" target="https://doi.org/10.6028/NIST.FIPS.204">
+    <front>
+      <title>Module-Lattice-Based Digital Signature Standard</title>
+      <author>
+        <organization>National Institute of Standards and Technology (NIST)</organization>
+      </author>
+      <date month="August" year="2024"/>
+    </front>
+    <seriesInfo name="FIPS" value="204"/>
+  </reference>
+    <reference anchor="FIPS186-5" target="https://doi.org/10.6028/NIST.FIPS.186-5">
+    <front>
+      <title>Digital Signature Standard (DSS)</title>
+      <author>
+        <organization>National Institute of Standards and Technology (NIST)</organization>
+      </author>
+      <date month="February" year="2023"/>
+    </front>
+    <seriesInfo name="FIPS" value="186-5"/>
+  </reference>
+    <reference anchor="ISO4217" target="https://www.iso.org/standard/64758.html">
+    <front>
+      <title>Codes for the representation of currencies</title>
+      <author>
+        <organization>International Organization for Standardization (ISO)</organization>
+      </author>
+      <date year="2015"/>
+    </front>
+    <seriesInfo name="ISO" value="4217:2015"/>
+  </reference>
+    <reference anchor="I-D.ietf-oauth-delegate-sd-jwt" target="https://datatracker.ietf.org/doc/html/draft-ietf-oauth-delegate-sd-jwt-00">
+    <front>
+      <title>Delegate SD-JWT</title>
+      <author fullname="Gareth Oliver" initials="G." surname="Oliver">
+        <organization>Google</organization>
+      </author>
+      <author fullname="Christian Bormann" initials="C." surname="Bormann">
+        <organization>SPRIND</organization>
+      </author>
+      <date day="26" month="October" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-ietf-oauth-delegate-sd-jwt-00"/>
+  </reference>
+  </references>
+  <references>
+    <name>Informative References</name>
+    <reference anchor="RFC6648" target="https://www.rfc-editor.org/info/rfc6648">
+    <front>
+      <title>Deprecating the "X-" Prefix and Similar Constructs in Application Protocols</title>
+      <author fullname="P. Saint-Andre" initials="P." surname="Saint-Andre"/>
+      <author fullname="D. Crocker" initials="D." surname="Crocker"/>
+      <author fullname="M. Nottingham" initials="M." surname="Nottingham"/>
+      <date month="June" year="2012"/>
+    </front>
+    <seriesInfo name="BCP" value="178"/>
+    <seriesInfo name="RFC" value="6648"/>
+    <seriesInfo name="DOI" value="10.17487/RFC6648"/>
+  </reference>
+    <reference anchor="I-D.ietf-oauth-transaction-tokens" target="https://datatracker.ietf.org/doc/html/draft-ietf-oauth-transaction-tokens-11">
+    <front>
+      <title>Transaction Tokens</title>
+      <author fullname="Atul Tulshibagwale" initials="A." surname="Tulshibagwale">
+        <organization>CrowdStrike</organization>
+      </author>
+      <author fullname="George Fletcher" initials="G." surname="Fletcher">
+        <organization>Practical Identity LLC</organization>
+      </author>
+      <author fullname="Pieter Kasselman" initials="P." surname="Kasselman">
+        <organization>Defakto Security</organization>
+      </author>
+      <date day="30" month="July" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-ietf-oauth-transaction-tokens-11"/>
+  </reference>
+  </references>
+</references>
+<section anchor="appendix-a">
+  <name>Reference JSON Encoding (Informative)</name>
+<t>The reference implementations use the following JSON encoding of a grant and a mandate. It is <strong>informative only</strong>: it exists so that a reader can see the shape the normative rules operate on, and so that two reference implementations can be compared byte for byte. A deployment that carries the same rules in RAR and SD-JWT is conformant regardless of this appendix.</t>
+<sourcecode type="json">
+{
+  "v": "1.0",
+  "grant_id": "grt_01J9Z4...",
+  "issuer_kid": "org_human_sec_2026",
+  "subject_kid": "agent_refund_bot_01",
+  "parent_grant_sha256": null,
+  "scope": {
+    "allowed_tools": ["process_refund", "lookup_order"],
+    "allowed_envs": ["staging", "prod-support"],
+    "max_amount_usd": 500,
+    "max_window_spend_usd": 1000,
+    "max_calls_per_window": 10,
+    "window_seconds": 300,
+    "require_human_quorum": false
+  },
+  "not_before": "2026-12-09T00:00:00Z",
+  "expires_at": "2026-12-10T00:00:00Z"
+}
+</sourcecode>
+<t>This encoding does not grow capabilities that the JOSE profile lacks. Any new capability lands in the profile first.</t>
+</section>
+<section anchor="appendix-b">
+  <name>Document History and Section Mapping (Informative)</name>
+<t>This profile consolidates four earlier Working Draft documents into one. No wire identifier, domain separator, media type, claim name, algorithm token, principal type, or reason code was renamed. The mapping from the former documents to this document is:</t>
+<table anchor="tbl-11">
+  <name>Former section to consolidated section mapping</name>
+  <thead><tr>
+    <th>Former section</th>
+    <th>Now</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>CXP-001 Sections 1-2 (introduction, terminology)</td>
+      <td>Sections 1-2</td>
+    </tr>
+    <tr>
+      <td>CXP-001 <xref target="sec-3" sectionFormat="of" format="default"/> (canonicalization)</td>
+      <td><xref target="sec-3-1" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-001 <xref target="sec-4" sectionFormat="of" format="default"/>, <xref target="sec-4-1" sectionFormat="of" format="default"/>, <xref target="sec-4-2" sectionFormat="of" format="default"/> (algorithm matrix, non-downgrade, domain separators)</td>
+      <td><xref target="sec-3-2" sectionFormat="of" format="default"/>, <xref target="sec-3-3" sectionFormat="of" format="default"/>, <xref target="sec-3-4" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-001 <xref target="sec-5" sectionFormat="of" format="default"/>, <xref target="sec-6" sectionFormat="of" format="default"/> (delegation, payload binding)</td>
+      <td><xref target="sec-5" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-001 <xref target="sec-7" sectionFormat="of" format="default"/> (MCP transport and compact headers)</td>
+      <td><xref target="sec-10" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-001 <xref target="sec-8" sectionFormat="of" format="default"/> (security considerations)</td>
+      <td><xref target="sec-11" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-001 Appendix A (reference JSON)</td>
+      <td>Appendix A</td>
+    </tr>
+    <tr>
+      <td>CXP-002 Sections 2-5 (discovery, principal types, SSRF, key epochs, breakers, velocity)</td>
+      <td><xref target="sec-6" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-002 <xref target="sec-6" sectionFormat="of" format="default"/> (receipts, Merkle, witness co-signature)</td>
+      <td><xref target="sec-7" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-002 <xref target="sec-7" sectionFormat="of" format="default"/> (security considerations)</td>
+      <td><xref target="sec-11" sectionFormat="of" format="default"/></td>
+    </tr>
+    <tr>
+      <td>CXP-003 Sections 2-6 (reason grammar, registry, extension policy, IANA)</td>
+      <td>Sections 8-9</td>
+    </tr>
+    <tr>
+      <td>CXP-004 Sections 2-8 (argument constraints, operators, extraction, attenuation)</td>
+      <td><xref target="sec-4" sectionFormat="of" format="default"/></td>
+    </tr>
+  </tbody>
+</table>
+</section>
+</back>
+</rfc>

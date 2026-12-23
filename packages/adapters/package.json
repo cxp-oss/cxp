@@ -1,0 +1,72 @@
+{
+  "name": "@cxp-js/adapters",
+  "version": "0.3.0",
+  "description": "First-class zero-dependency CXP enforcement adapters for MCP servers, Claude tool use, LangGraph, and sub-agent handoffs.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/adapters"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/src/mcp.d.ts",
+      "import": "./dist/src/mcp.js",
+      "default": "./dist/src/mcp.js"
+    },
+    "./guard": {
+      "types": "./dist/src/guard.d.ts",
+      "import": "./dist/src/guard.js",
+      "default": "./dist/src/guard.js"
+    },
+    "./claude": {
+      "types": "./dist/src/claude.d.ts",
+      "import": "./dist/src/claude.js",
+      "default": "./dist/src/claude.js"
+    },
+    "./langgraph": {
+      "types": "./dist/src/langgraph.d.ts",
+      "import": "./dist/src/langgraph.js",
+      "default": "./dist/src/langgraph.js"
+    },
+    "./handoff": {
+      "types": "./dist/src/handoff.d.ts",
+      "import": "./dist/src/handoff.js",
+      "default": "./dist/src/handoff.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "claude",
+    "langgraph",
+    "ai-agents",
+    "authorization"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/gate": "0.3.0",
+    "@cxp-js/gate-store": "0.3.0"
+  }
+}

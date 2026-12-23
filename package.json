@@ -1,0 +1,16 @@
+{
+  "name": "cxp-monorepo",
+  "private": true,
+  "type": "module",
+  "description": "Build tooling for the CXP reference implementations. Not published.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build-dist.mjs",
+    "pack": "./scripts/pack.sh",
+    "test": "node --test packages/*/test/*.test.ts apps/platform/test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

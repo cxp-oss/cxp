@@ -1,0 +1,1410 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rfc ipr="trust200902" docName="draft-chambers-agent-tool-gate-00" category="info" submissionType="IETF" xml:lang="en" version="3">
+<front>
+  <title abbrev="Agent Tool Gate">Execution-Time Gate Decisions for Agent Tool Calls</title>
+  <seriesInfo name="Internet-Draft" value="draft-chambers-agent-tool-gate-00"/>
+  <author fullname="Sean Chambers" initials="S." surname="Chambers">
+    <organization>Phantom Ventures LLC</organization>
+    <address>
+      <email>security@cxp.dev</email>
+    </address>
+  </author>
+  <date year="2026" month="December" day="17"/>
+  <keyword>authorization</keyword>
+  <keyword>OAuth</keyword>
+  <keyword>AI agents</keyword>
+  <keyword>execution mandates</keyword>
+  <abstract>
+    <t>This document specifies a fail-closed decision procedure for one exact agent tool call at execution time. The gate consumes call bytes, a trusted canonical authorization view, a server-side tool contract, a live-state snapshot covering key status, revocation, circuit breakers, proof replay, and velocity or spend capacity, and a named gate configuration. It returns a decision, a stable reason code, and a receipt bound to those inputs. Issuance, signature and proof verification, delegation-chain verification, and transport bindings are upstream. Two implementations given the same named inputs, evaluation time, and store results return the same decision and reason code. The store results are the atomic check-and-reserve result, when step 10 performs the store operation, and, when step 11 marks a proof, the proof-mark result.</t>
+  </abstract>
+</front>
+<middle>
+<section anchor="sec-1">
+  <name>Introduction and Non-Goals</name>
+<t>An authorization artifact can be valid when issued and unusable when executed. A signing key may be revoked or replaced, the key epoch may have changed, a circuit breaker may be active, a revocation view may be stale, a proof may already have been consumed, a spend window may be exhausted, or a side-effect tool may receive an argument the authorization never allowed. A gate that checks only the artifact answers a different question from the one execution requires.</t>
+<t>This document specifies only the execution-time question: may this exact call proceed now, given the effective authorization result, the server-side tool contract, live state, and the gate's named configuration? Upstream producers verify artifacts, proofs, network skew, and delegation chains and emit a canonical authorization view. The gate validates that view, binds it to the call, and enforces it against live state.</t>
+<t>Non-goals: token issuance, delegation formats, delegation-chain monotonicity, constraint-language negotiation, signature or proof verification algorithms, HTTP header formats, Merkle logs, witness quorums, break-glass procedures, and receipt signature interoperability.</t>
+</section>
+<section anchor="sec-2">
+  <name>Conventions and Terminology</name>
+<t>The key words "<bcp14>MUST</bcp14>", "<bcp14>MUST NOT</bcp14>", "<bcp14>REQUIRED</bcp14>", "<bcp14>SHALL</bcp14>", "<bcp14>SHALL NOT</bcp14>", "<bcp14>SHOULD</bcp14>", "<bcp14>SHOULD NOT</bcp14>", "<bcp14>RECOMMENDED</bcp14>", "<bcp14>NOT RECOMMENDED</bcp14>", "<bcp14>MAY</bcp14>", and "<bcp14>OPTIONAL</bcp14>" are to be interpreted as described in BCP 14 <xref target="RFC2119"/> <xref target="RFC8174"/> when, and only when, they appear in all capitals.</t>
+<ul>
+  <li><t><strong>Call bytes:</strong> the exact UTF-8 JSON text received for the call. A pre-parsed object is not accepted.</t></li>
+  <li><t><strong>Call digest:</strong> lowercase hexadecimal SHA-256 <xref target="RFC6234"/> of the UTF-8 bytes of the <xref target="RFC8785"/> canonical JSON of the parsed call value.</t></li>
+  <li><t><strong>Canonical authorization view (view):</strong> closed-schema JSON object defined in <xref target="sec-6" sectionFormat="of" format="default"/>, received as exact JSON text from the configured view provider.</t></li>
+  <li><t><strong>View digest (<tt>view_sha256</tt>):</strong> lowercase hexadecimal SHA-256 of the UTF-8 bytes of the <xref target="RFC8785"/> canonical JSON of the parsed view, computed by the gate over the accepted view.</t></li>
+  <li><t><strong>View provider:</strong> gate-configured trusted component producing the view. A caller-supplied view is a hint and is never used.</t></li>
+  <li><t><strong>Tool contract:</strong> server-side closed-schema JSON definition registered for the exact tool identity.</t></li>
+  <li><t><strong>Live-state snapshot:</strong> gate-obtained closed-schema JSON object containing key, revocation, breaker, replay, and velocity state.</t></li>
+  <li><t><strong>Gate configuration:</strong> closed-schema JSON object of deployment parameters listed in <xref target="sec-9" sectionFormat="of" format="default"/>, received as exact JSON text.</t></li>
+  <li><t><strong>Evaluation time:</strong> a single <xref target="RFC3339"/> UTC instant using the <tt>Z</tt> suffix, fixed once at the start of the procedure.</t></li>
+  <li><t><strong>Disposition:</strong> <tt>enforce</tt> or <tt>audit_only</tt>.</t></li>
+  <li><t><strong>Decision:</strong> <tt>allow</tt> or <tt>deny</tt>.</t></li>
+  <li><t><strong>Reason code:</strong> one stable lowercase string from <xref target="sec-13" sectionFormat="of" format="default"/>.</t></li>
+  <li><t><strong>Leaf path:</strong> a dot-separated path from the call root to a present value that is not a JSON object. An empty object contributes no leaf path. An array is a leaf value for surface enumeration; traversal through an array during extraction fails with <tt>argument_type_mismatch</tt>.</t></li>
+  <li><t><strong>Whitespace-only string:</strong> a string all of whose characters have the Unicode <tt>White_Space</tt> property.</t></li>
+</ul>
+</section>
+<section anchor="sec-3">
+  <name>Inputs and the Interoperability Boundary</name>
+<t>The decision inputs are exactly:</t>
+<ol>
+  <li><t>call bytes;</t></li>
+  <li><t>canonical view bytes from the configured view provider;</t></li>
+  <li><t>tool contract bytes;</t></li>
+  <li><t>live-state snapshot bytes from the configured state provider;</t></li>
+  <li><t>gate configuration;</t></li>
+  <li><t>evaluation time;</t></li>
+  <li><t>disposition.</t></li>
+</ol>
+<t>The snapshot bytes do not determine two store outcomes that the procedure consumes:</t>
+<ol>
+  <li><t>the atomic check-and-reserve result, when step 10 performs the store operation;</t></li>
+  <li><t>the proof-mark result, when step 11 performs the mark.</t></li>
+</ol>
+<t>Given the same call bytes, canonical view bytes, contract, snapshot, gate configuration, evaluation time, and disposition, and the same store results, two gates return the same decision and the same reason code. The closed store result classes are defined in <xref target="sec-10" sectionFormat="of" format="default"/>. The snapshot check is not a store result: the snapshot, configuration, and evaluation time determine it.</t>
+<t>For an <tt>enforce</tt> store failure or unknown check-and-reserve result, reservation final state is determined by the three confirmation facts: confirmed no reservation created records <tt>null</tt>; confirmed created and confirmed released records <tt>released</tt>; creation or release not confirmed records <tt>committed</tt>. <tt>audit_only</tt> records reservation <tt>null</tt>. Other decisions follow the commit and release rules in Sections 11 and 12: no reservation created records <tt>null</tt>, including after confirmed dispatch, unknown dispatch outcome, or TTL expiry; confirmed dispatch of a created reservation records <tt>committed</tt>; confirmed pre-dispatch release of a created reservation records <tt>released</tt>; when no reservation was created, the receipt stays <tt>null</tt>; unconfirmed release after a created reservation records <tt>committed</tt>; unknown dispatch outcome or TTL expiry of a created reservation records <tt>committed</tt>. Two gates with the same inputs, store results, disposition, and applicable confirmation facts record the same reservation final state. Applicable confirmation facts include creation, release, and dispatch confirmation.</t>
+<t>The view provider and state provider are inside the gate's trust boundary. The gate accepts a view only from the configured view provider and state only from the configured state provider. Caller-supplied headers, claims, query parameters, or metadata are hints and <bcp14>MUST NOT</bcp14> supply the view, state, or configuration. A caller-supplied view is a hint and is never used: if the provider view is absent, the gate denies <tt>authorization_view_invalid</tt>; if the provider view is present and invalid, the gate denies <tt>authorization_view_invalid</tt> from the provider view; a caller view beside a valid provider view does not change the decision. A required snapshot that exists only in caller-supplied data is missing state.</t>
+<t>Evaluation time and disposition are decision inputs. Evaluation time <bcp14>MUST</bcp14> be an <xref target="RFC3339"/> UTC instant using the <tt>Z</tt> suffix as defined in <xref target="sec-4-2" sectionFormat="of" format="default"/>; a numeric offset, a missing <tt>Z</tt>, or an unparsable instant produces no gate decision and no conforming receipt. Disposition <bcp14>MUST</bcp14> be exactly <tt>enforce</tt> or <tt>audit_only</tt>; a missing, mistyped, or other value produces no gate decision and no conforming receipt. Neither invalid input has a reason code.</t>
+<t>Artifact signature verification, holder proof-of-possession, upstream replay tracking, network clock-skew handling, delegation-chain monotonicity, and AAT verification are upstream. The view records their effective results so the gate can compare them with the call and live state.</t>
+</section>
+<section anchor="sec-4">
+  <name>Parsing, JSON, Numbers, and Time</name>
+<t>The call, view, contract, snapshot, and configuration are each received as exact JSON text. The gate <bcp14>MUST</bcp14> parse the received text itself and <bcp14>MUST NOT</bcp14> accept an already parsed object. JSON parsing follows <xref target="RFC8259"/> and I-JSON <xref target="RFC7493"/> number and duplicate-name constraints.</t>
+<t>For every JSON input:</t>
+<ul>
+  <li><t>input <bcp14>MUST</bcp14> be valid UTF-8 with no trailing content, and <bcp14>MUST NOT</bcp14> begin with a UTF-8 byte order mark (U+FEFF);</t></li>
+  <li><t>duplicate member names at any object nesting level <bcp14>MUST</bcp14> be rejected during parsing, comparing the unescaped member names so that <tt>"a"</tt> and <tt>"\u0061"</tt> are duplicates;</t></li>
+  <li><t>every JSON string <bcp14>MUST</bcp14> be serializable under <xref target="RFC8785"/>; a string that cannot be canonicalized, including a lone surrogate escape, <bcp14>MUST</bcp14> be rejected;</t></li>
+  <li><t>every number token <bcp14>MUST</bcp14> pass the admissible-number rule below;</t></li>
+  <li><t>the parsed value <bcp14>MUST</bcp14> satisfy the closed schema for that input.</t></li>
+</ul>
+<section anchor="sec-4-1">
+  <name>Numbers</name>
+<t>Parsed JSON numbers are IEEE 754 double-precision values. Equality and hashing use the <xref target="RFC8785"/> form of the parsed value; thus <tt>50</tt>, <tt>50.0</tt>, and <tt>5e1</tt> denote the same value and the same call digest, and <tt>-0</tt> and <tt>0</tt> also denote the same value and serialize as <tt>0</tt>. The gate <bcp14>MUST NOT</bcp14> require a received number token to already be in canonical spelling.</t>
+<t>Before a number token is accepted, the gate <bcp14>MUST</bcp14> compare the mathematical value denoted by the original token with the value recovered by parsing it. If the <xref target="RFC8785"/> serialization of the parsed value does not denote the same mathematical value as the original token, the input is rejected. For example, <tt>9007199254740993</tt> parses to <tt>9007199254740992</tt> and is rejected. NaN, Infinity, or any value that cannot be serialized under <xref target="RFC8785"/> is rejected.</t>
+<t>Values used as integers (<tt>epoch</tt>, call <tt>limit</tt>, <tt>window_seconds</tt>, call-window <tt>committed</tt> and <tt>reserved</tt> balances, and configuration <tt>max_age</tt> and <tt>reservation_ttl</tt>) <bcp14>MUST</bcp14> parse to a whole number within <tt>-(2^53 - 1)</tt> through <tt>2^53 - 1</tt> inclusive. Spend limits, spend-window <tt>committed</tt> and <tt>reserved</tt> balances, and spend <tt>requested_amount</tt> are admissible numbers, not restricted to integers.</t>
+<t>Rejection uses the input's own failure code: <tt>call_malformed</tt> for the call, <tt>authorization_view_invalid</tt> for the view, <tt>contract_invalid</tt> for the contract, <tt>live_state_invalid</tt> for the snapshot. Non-conforming configuration produces no gate decision and no conforming receipt, as described in <xref target="sec-9" sectionFormat="of" format="default"/>.</t>
+</section>
+<section anchor="sec-4-2">
+  <name>Timestamps</name>
+<t>Timestamps, including the evaluation-time input, are <xref target="RFC3339"/> UTC instants using the <tt>Z</tt> suffix only; numeric offsets are rejected. Fractional seconds are permitted. Timestamps are compared as instants. Differences such as <tt>evaluation_time - as_of</tt> are measured in seconds and may include fractional seconds even when <tt>max_age</tt> is an integer. A timestamp later than evaluation time is invalid where the schema requires it not to be future-dated.</t>
+</section>
+<section anchor="sec-4-3">
+  <name>Strings and Paths</name>
+<t>A string is missing for presence checks when absent, null, empty, or whitespace-only.</t>
+<t>A dot path is a sequence of object member names separated by <tt>.</tt>; paths under <tt>arguments</tt> begin with <tt>arguments</tt>. Resolution uses own properties only. No default value is substituted. Path matching is exact and case-sensitive.</t>
+<t>Leaf paths are enumerated only over objects: a present value that is not an object is one leaf path; an empty object contributes no leaf path. Surface enumeration does not fail on arrays: a present array is treated as a leaf value for surface checking. Extraction resolves the full path; if resolution traverses through an array or a segment named <tt>__proto__</tt>, <tt>constructor</tt>, or <tt>prototype</tt>, it fails closed with <tt>argument_type_mismatch</tt>. Surface enumeration descends into nested objects and reports each present non-object value at its full dot path; a nested object itself contributes no leaf. Extraction resolves the full dot path through nested objects.</t>
+<t>Whitespace-only strings are a missing required argument, not a type mismatch. Zero and false are valid values.</t>
+</section>
+</section>
+<section anchor="sec-5">
+  <name>Call Bytes and Call Digest</name>
+<t>The call is parsed from its exact received JSON text under <xref target="sec-4" sectionFormat="of" format="default"/>. The parsed call <bcp14>MUST</bcp14> be an object whose members are exactly <tt>tool</tt>, <tt>caller</tt>, <tt>audience</tt> (strings), and <tt>arguments</tt> (object). Missing or extra members, duplicate members, invalid numbers, or wrong types deny with <tt>call_malformed</tt>.</t>
+<t>The call digest is lowercase hexadecimal SHA-256 <xref target="RFC6234"/> of the UTF-8 bytes of the <xref target="RFC8785"/> canonical JSON of the parsed object:</t>
+<t><tt>{"arguments":...,"audience":...,"caller":...,"tool":...}</tt></t>
+<t>The gate dispatches the parsed call value that was hashed. The executor <bcp14>MUST</bcp14> receive that parsed value, or bytes that parse to that exact same value. The gate <bcp14>MUST NOT</bcp14> approve one spelling of the call and later execute a different argument object.</t>
+</section>
+<section anchor="sec-6">
+  <name>Canonical Authorization View</name>
+<t>The view is exact JSON text received from the configured view provider, parsed under <xref target="sec-4" sectionFormat="of" format="default"/>. Only the provider view is used; a caller-supplied view is a hint and is never used. If the provider view is absent, deny <tt>authorization_view_invalid</tt>; if the provider view is present and invalid, deny <tt>authorization_view_invalid</tt> from the provider view; a caller view beside a valid provider view does not change the decision. The view is a closed schema: unknown members, missing required members, wrong types, duplicate members, duplicate key identifiers, duplicate limit identifiers, invalid timestamps, or invalid numbers anywhere deny with <tt>authorization_view_invalid</tt>. The gate computes the view digest over its <xref target="RFC8785"/> canonical form.</t>
+<t>Required members:</t>
+<ul>
+  <li><t><tt>version</tt>: integer <tt>0</tt>.</t></li>
+  <li><t><tt>issuer</tt>: non-empty string. Checked against configuration <tt>trusted_issuers</tt> at step 3.</t></li>
+  <li><t><tt>caller</tt>: non-empty string.</t></li>
+  <li><t><tt>audience</tt>: non-empty string.</t></li>
+  <li><t><tt>valid_from</tt>, <tt>valid_until</tt>: UTC <tt>Z</tt> timestamps. The effective window after upstream skew handling.</t></li>
+  <li><t><tt>key_refs</tt>: non-empty array of unique objects <tt>{"kid": non-empty string, "epoch": integer}</tt>.</t></li>
+  <li><t><tt>tools</tt>: array of unique strings; duplicates deny with <tt>authorization_view_invalid</tt>.</t></li>
+  <li><t><tt>constraints</tt>: array of constraint objects. Each has <tt>constraint_type</tt> (string), <tt>path</tt> (string beginning with <tt>arguments</tt>), and the following allowed members only: <tt>value</tt>, <tt>min</tt>, <tt>max</tt>. Every constraint object is closed to those members plus <tt>constraint_type</tt> and <tt>path</tt>; an unknown member denies with <tt>authorization_view_invalid</tt> at step 2. For a <tt>constraint_type</tt> in the named set, step 2 also validates exact shape: <tt>exact</tt> requires <tt>value</tt> and forbids <tt>min</tt> and <tt>max</tt>; <tt>range</tt> requires both <tt>min</tt> and <tt>max</tt>, forbids <tt>value</tt>, and requires <tt>min &lt;= max</tt>. A missing required member, a forbidden member, or a <tt>range</tt> with <tt>min &gt; max</tt> for a named type denies with <tt>authorization_view_invalid</tt> at step 2. An object whose <tt>constraint_type</tt> is outside the named set is not otherwise shape-validated at step 2 and denies with <tt>unknown_constraint_type</tt> at step 9. Duplicate constraint paths are allowed; multiple constraints on one path are evaluated together in view order. A constraint <tt>path</tt> <bcp14>MUST</bcp14> appear in the contract's <tt>allowed_paths</tt> or the contract is invalid at step 4.</t></li>
+  <li><t><tt>limits</tt>: array of unique limit objects. A call limit has <tt>id</tt>, <tt>kind: "calls"</tt>, <tt>limit</tt> (integer <tt>&gt;= 0</tt>), and <tt>window_seconds</tt> (positive integer). A negative call limit denies with <tt>authorization_view_invalid</tt> at step 2; zero is a valid call-count ceiling. A spend limit has <tt>id</tt>, <tt>kind: "spend"</tt>, <tt>limit</tt> (admissible number <tt>&gt;= 0</tt>), <tt>extractor</tt> (path beginning with <tt>arguments</tt>), <tt>unit_extractor</tt> (path beginning with <tt>arguments</tt>), <tt>unit</tt> (non-empty string), and <tt>window_seconds</tt> (positive integer). A negative spend limit denies with <tt>authorization_view_invalid</tt> at step 2; zero is a valid spend ceiling.</t></li>
+  <li><t><tt>call_digest</tt>: lowercase hexadecimal 64-character string, required.</t></li>
+  <li><t><tt>proof</tt>: required object <tt>{"id": non-empty string}</tt> naming the proof identifier used for replay state.</t></li>
+</ul>
+<t>Optional member: <tt>artifact_sha256</tt>, opaque lowercase hexadecimal 64-character string supplied by the producer for audit. The gate does not recompute an artifact hash; the field is opaque view content covered by the view digest.</t>
+<t>The view carries the effective tools, constraints, and limits after upstream verification and delegation-chain attenuation. The gate does not receive a delegation chain. AAT top-level argument constraint names map to <tt>arguments.&lt;name&gt;</tt>; no AAT closed-world rule is imported.</t>
+<t>Fields that are present, well formed, and disagree with the call or configuration retain specific reason codes: <tt>authorization_issuer_untrusted</tt>, <tt>authorization_caller_mismatch</tt>, <tt>authorization_audience_mismatch</tt>, <tt>authorization_not_yet_valid</tt>, <tt>authorization_expired</tt>, <tt>tool_not_allowed</tt>, and <tt>call_binding_mismatch</tt>.</t>
+</section>
+<section anchor="sec-7">
+  <name>Tool Contract and Argument Surface</name>
+<t>The contract is exact JSON text selected for the exact call <tt>tool</tt>. Absent or empty contract text denies with <tt>unregistered_tool_contract</tt>; present non-empty text that fails parsing or violates the schema denies with <tt>contract_invalid</tt>. The contract is a closed schema: unknown members, missing required members, wrong types, duplicate members, invalid numbers, or paths outside <tt>arguments</tt> deny with <tt>contract_invalid</tt>.</t>
+<t>Required members:</t>
+<ul>
+  <li><t><tt>version</tt>: integer <tt>0</tt>.</t></li>
+  <li><t><tt>contract_id</tt>: non-empty string.</t></li>
+  <li><t><tt>tool</tt>: string equal to the call <tt>tool</tt>.</t></li>
+  <li><t><tt>constraint_set</tt>: object <tt>{"id": string, "version": string}</tt> equal to the configured <tt>constraint_set</tt>.</t></li>
+  <li><t><tt>allowed_paths</tt>: array of distinct dot paths, each beginning with <tt>arguments</tt>. It names every argument path the tool is allowed to receive.</t></li>
+  <li><t><tt>extractors</tt>: array of objects <tt>{"path": path, "type": string}</tt>. Each path <bcp14>MUST</bcp14> appear in <tt>allowed_paths</tt>.</t></li>
+</ul>
+<t>The contract has no <tt>limits</tt> member. Every constraint path in the view <bcp14>MUST</bcp14> appear in <tt>allowed_paths</tt>; otherwise <tt>contract_invalid</tt> at step 4. A contract path containing a segment named <tt>__proto__</tt>, <tt>constructor</tt>, or <tt>prototype</tt> denies with <tt>contract_invalid</tt> at step 4. Duplicate extractor paths deny with <tt>contract_invalid</tt> at step 4. Limit extractor and unit-extractor paths <bcp14>MUST</bcp14> have contract extractors; otherwise <tt>unknown_extractor</tt> at step 9. Allowed paths do not require extractors; unconstrained named leaf values are permitted.</t>
+<t>The allowed argument surface is enumerated from the call <tt>arguments</tt> object using leaf paths as defined in <xref target="sec-4-3" sectionFormat="of" format="default"/>. Every present leaf path <bcp14>MUST</bcp14> be named in <tt>allowed_paths</tt>; a present path absent from <tt>allowed_paths</tt> denies with <tt>unexpected_argument</tt>. Naming an argument in the contract records that the gate considered it, even when no constraint further restricts it.</t>
+<t>Extraction uses contract extractors in array order. An extractor type not defined by the named constraint set denies with <tt>unknown_extractor</tt>. A missing path, null value, or whitespace-only string denies with <tt>missing_required_argument</tt>. A value of the wrong type denies with <tt>argument_type_mismatch</tt>.</t>
+</section>
+<section anchor="sec-8">
+  <name>Live-State Snapshot</name>
+<t>The snapshot is exact JSON text obtained from the configured state provider, parsed under <xref target="sec-4" sectionFormat="of" format="default"/>. Only provider state is used. A caller snapshot never replaces or repairs provider state: it is a hint and <bcp14>MUST NOT</bcp14> be used. If the provider snapshot is absent, the gate denies with <tt>live_state_missing</tt> before schema validation. Present empty snapshot text is present text that does not parse and denies <tt>live_state_invalid</tt>. If the provider snapshot is present and invalid -- it does not parse, or violates the closed schema (unknown members, missing required members, wrong types, duplicate members, invalid numbers) -- the gate ignores any caller snapshot and denies with <tt>live_state_invalid</tt>. A caller snapshot beside a present provider snapshot does not change the decision. Missing required top-level components, key entries, limit windows, or replay entries deny with <tt>live_state_missing</tt>.</t>
+<t>Required top-level members: <tt>version</tt> (integer <tt>0</tt>), <tt>snapshot_id</tt> (non-empty string), <tt>observed_at</tt>, <tt>key</tt>, <tt>revocation</tt>, <tt>breakers</tt>, <tt>replay</tt> (conditionally), <tt>velocity</tt>. <tt>version</tt> <bcp14>MUST</bcp14> be present and equal to <tt>0</tt>.</t>
+<t><tt>observed_at</tt> is informational and <bcp14>MUST NOT</bcp14> be used for freshness. A future <tt>observed_at</tt>, or any component <tt>as_of</tt> later than <tt>observed_at</tt>, denies with <tt>live_state_invalid</tt>. Freshness uses each component <tt>as_of</tt>: <tt>as_of &lt;= evaluation_time</tt> and <tt>evaluation_time - as_of &lt;= max_age</tt> for the component class. A stale component denies with <tt>live_state_stale</tt>.</t>
+<ul>
+  <li><t><tt>key</tt>: <tt>{"as_of", "entries": [entry]}</tt>. Entry members are <tt>kid</tt>, <tt>epoch</tt> (integer), <tt>status</tt> (<tt>active</tt>, <tt>grace</tt>, or <tt>revoked</tt>), <tt>not_before</tt>, <tt>not_after</tt>, and <tt>grace_until</tt> (required only for <tt>grace</tt>). Duplicate <tt>kid</tt> entries deny with <tt>live_state_invalid</tt>. Every view <tt>key_refs</tt> member <bcp14>MUST</bcp14> have an entry; extra snapshot key entries are permitted and ignored. Key validity is <tt>not_before &lt;= evaluation_time &lt; not_after</tt>. <tt>status: "grace"</tt> requires <tt>grace_until</tt>, and the key <bcp14>MUST</bcp14> also satisfy <tt>evaluation_time &lt; grace_until</tt>; a grace key without <tt>grace_until</tt> denies with <tt>key_not_valid</tt> at step 6. <tt>status: "active"</tt> and <tt>status: "revoked"</tt> require <tt>grace_until</tt> to be absent; a non-grace key carrying <tt>grace_until</tt> is contradictory state and denies with <tt>live_state_invalid</tt> at step 5 before key checks.</t></li>
+  <li><t><tt>revocation</tt>: <tt>{"as_of", "complete": boolean, "authorization_status": "valid" | "revoked"}</tt>. <tt>complete: false</tt> denies with <tt>live_state_invalid</tt>.</t></li>
+  <li><t><tt>breakers</tt>: <tt>{"as_of", "complete": boolean, "entries": [{"scope", "target", "active": boolean, "effective_at"}]}</tt>. Allowed scopes are exactly <tt>caller</tt>, <tt>tool</tt>, <tt>audience</tt>, and <tt>key</tt>; an unknown scope denies with <tt>live_state_invalid</tt>. <tt>target</tt> is a non-empty string matched exactly. <tt>complete: false</tt> denies with <tt>live_state_invalid</tt>.</t></li>
+  <li><t><tt>replay</tt>: <tt>{"as_of", "complete": boolean, "proof_id", "status": "unseen" | "seen"}</tt>. Required when the call tool is in configuration <tt>side_effect_tools</tt>. When the tool is not a side-effect tool, <tt>replay</tt> <bcp14>MAY</bcp14> be absent or present in either disposition; if present, its <tt>proof_id</tt> <bcp14>MUST</bcp14> equal view <tt>proof.id</tt> and step 8 is still skipped. When present, <tt>complete: false</tt> denies with <tt>live_state_invalid</tt>. An absent optional <tt>replay</tt> component skips replay presence and replay freshness: it denies neither <tt>live_state_missing</tt> nor <tt>live_state_stale</tt>. A present optional <tt>replay</tt> component is subject to replay freshness at step 5.4. For a side-effect tool, an absent <tt>replay</tt> denies <tt>live_state_missing</tt> at step 5.2 before freshness.</t></li>
+  <li><t><tt>velocity</tt>: <tt>{"as_of", "store_id", "windows": [{"id", "kind", "committed", "reserved"}]}</tt>. The velocity component <bcp14>MUST</bcp14> be present even when no limits are configured. Snapshot windows contain only <tt>id</tt>, <tt>kind</tt>, <tt>committed</tt>, and <tt>reserved</tt>; they do not carry limit values or window lengths. For a <tt>calls</tt> window, <tt>committed</tt> and <tt>reserved</tt> are integers <tt>&gt;= 0</tt>; for a <tt>spend</tt> window, they are admissible numbers <tt>&gt;= 0</tt>. A negative or wrong-type balance denies with <tt>live_state_invalid</tt>. Window ids <bcp14>MUST</bcp14> be unique and <bcp14>MUST</bcp14> correspond exactly to the view limit ids: when there are no limits, <tt>windows</tt> <bcp14>MUST</bcp14> be empty. A missing window denies with <tt>live_state_missing</tt> and an extra or unknown window denies with <tt>live_state_invalid</tt>. <tt>kind</tt> <bcp14>MUST</bcp14> match the view limit <tt>kind</tt>.</t></li>
+</ul>
+</section>
+<section anchor="sec-9">
+  <name>Gate Configuration and Constraint Set</name>
+<t>Configuration is exact JSON text parsed under <xref target="sec-4" sectionFormat="of" format="default"/> and is a closed schema. The gate <bcp14>MUST</bcp14> validate configuration at load. A missing or invalid configuration, or unknown members, is a non-conforming deployment; the gate <bcp14>MUST</bcp14> refuse to process calls. Non-conforming configuration produces no gate decision and no conforming receipt; there is no reason code for it. Valid configuration members are:</t>
+<ul>
+  <li><t><tt>trusted_issuers</tt>: non-empty array of distinct non-empty issuer strings, matched by exact string equality.</t></li>
+  <li><t><tt>max_age</tt>: object with exactly <tt>key</tt>, <tt>revocation</tt>, <tt>breakers</tt>, <tt>replay</tt>, and <tt>velocity</tt> members, each a non-negative integer (seconds).</t></li>
+  <li><t><tt>constraint_set</tt>: object <tt>{"id": "cxp-gate-1", "version": "1"}</tt> exactly. Any other set is invalid configuration and produces no decision and no conforming receipt.</t></li>
+  <li><t><tt>reservation_ttl</tt>: positive integer (seconds).</t></li>
+  <li><t><tt>side_effect_tools</tt>: array of strings compared by exact match with the call <tt>tool</tt>; duplicate entries are harmless.</t></li>
+</ul>
+<t>No algorithm allowlist is present because the gate verifies no signature.</t>
+<t>Constraint set <tt>cxp-gate-1</tt> version <tt>1</tt> is defined by this document. Extractor types are <tt>string</tt>, <tt>number</tt>, and <tt>boolean</tt>. Constraint types are:</t>
+<ul>
+  <li><t><tt>exact</tt>: requires member <tt>value</tt>, an admissible JSON value. Passes when the extracted value's <xref target="RFC8785"/> serialization equals <tt>value</tt>'s <xref target="RFC8785"/> serialization. If the extracted value and <tt>value</tt> have different JSON types, or either cannot be canonicalized, the predicate evaluates false and denies with <tt>argument_constraint_failed</tt>.</t></li>
+  <li><t><tt>range</tt>: requires members <tt>min</tt> and <tt>max</tt>, both admissible numbers, with <tt>min &lt;= max</tt> validated at step 2. Passes for a numeric extracted value <tt>v</tt> when <tt>min &lt;= v &lt;= max</tt>. A <tt>range</tt> constraint requires a <tt>number</tt> extractor; if the extractor type is not <tt>number</tt>, the gate denies with <tt>argument_type_mismatch</tt>.</t></li>
+</ul>
+<t>The member shape of each <tt>exact</tt> and <tt>range</tt> constraint is validated at view step 2 as specified in <xref target="sec-6" sectionFormat="of" format="default"/>. A constraint type outside the named set denies with <tt>unknown_constraint_type</tt> at step 9. A constraint path with no contract extractor denies with <tt>unknown_extractor</tt>. A spend limit amount <tt>extractor</tt> <bcp14>MUST</bcp14> resolve to a contract extractor of type <tt>number</tt>, and its <tt>unit_extractor</tt> <bcp14>MUST</bcp14> resolve to a contract extractor of type <tt>string</tt>; otherwise the gate denies with <tt>argument_type_mismatch</tt> at step 9. A failed predicate denies with <tt>argument_constraint_failed</tt>.</t>
+</section>
+<section anchor="sec-10">
+  <name>Decision Procedure</name>
+<t>The gate fixes evaluation time once at the start and executes these steps in order. Each step has the fixed internal order given below; the first failure determines decision and reason code. A step that cannot be evaluated denies with that step's invalid or missing code. In <tt>audit_only</tt>, the same steps and reasons are recorded; only physical action and state mutation differ.</t>
+<ol>
+  <li><t><strong>Parse the call bytes and compute the call digest.</strong> Apply Sections 4 and 5. Pass: parsed call and digest. Fail: <tt>call_malformed</tt>.</t></li>
+  <li><t><strong>Validate the view from the configured view provider.</strong> Exact view text only from the provider; apply <xref target="sec-6" sectionFormat="of" format="default"/> closed-schema validation, including rejecting a negative call limit or a negative spend limit; compute view digest. Pass: valid view and digest. Fail: <tt>authorization_view_invalid</tt>.</t></li>
+  <li><t><strong>Bind the view to the call.</strong> Fixed substep order: 3.1 <tt>issuer</tt> in configuration <tt>trusted_issuers</tt> -- else <tt>authorization_issuer_untrusted</tt>; 3.2 <tt>caller</tt> equals call <tt>caller</tt> -- else <tt>authorization_caller_mismatch</tt>; 3.3 <tt>audience</tt> equals call <tt>audience</tt> -- else <tt>authorization_audience_mismatch</tt>; 3.4 <tt>valid_from &lt;= evaluation_time</tt> -- else <tt>authorization_not_yet_valid</tt>; 3.5 <tt>evaluation_time &lt; valid_until</tt> -- else <tt>authorization_expired</tt>; 3.6 call <tt>tool</tt> in view <tt>tools</tt> -- else <tt>tool_not_allowed</tt>; 3.7 view <tt>call_digest</tt> equals computed call digest -- else <tt>call_binding_mismatch</tt>.</t></li>
+  <li><t><strong>Load and validate the contract.</strong> Select contract for exact call <tt>tool</tt>. Validate <xref target="sec-7" sectionFormat="of" format="default"/> closed schema, <tt>tool</tt>, <tt>constraint_set</tt> equality with configuration, distinct <tt>allowed_paths</tt>, and every view constraint path in <tt>allowed_paths</tt>. Pass: valid contract. Fail: <tt>unregistered_tool_contract</tt>, <tt>contract_invalid</tt>.</t></li>
+  <li><t><strong>Load and validate the snapshot.</strong> Exact snapshot text only from the configured state provider; a caller-supplied snapshot is ignored. Fixed substep order: 5.1 provider snapshot text present -- else <tt>live_state_missing</tt> before schema validation; then parse, <xref target="sec-8" sectionFormat="of" format="default"/> closed schema, <tt>version</tt> equals <tt>0</tt> -- else <tt>live_state_invalid</tt>; 5.2 required components, key entries, limit windows, and required replay entry present -- else <tt>live_state_missing</tt>; 5.3 semantic validity: <tt>complete</tt> flags, breaker scopes, timestamps, <tt>observed_at</tt> consistency, key status/<tt>grace_until</tt> consistency, typed non-negative velocity balances, window-id correspondence, proof identifier equality -- else <tt>live_state_invalid</tt>; 5.4 freshness in component order <tt>key</tt>, <tt>revocation</tt>, <tt>breakers</tt>, <tt>replay</tt>, <tt>velocity</tt> -- else <tt>live_state_stale</tt>. <tt>replay</tt> participates in freshness order only when it is present.</t></li>
+  <li><t><strong>Check keys and revocation.</strong> Iterate view <tt>key_refs</tt> in array order. For each reference, in order: epoch equality (<tt>key_epoch_mismatch</tt>), status not <tt>revoked</tt> (<tt>key_revoked</tt>), validity window and grace (<tt>key_not_valid</tt>). After all keys, check fresh <tt>revocation.authorization_status</tt> -- <tt>revoked</tt> denies <tt>authorization_revoked</tt>. First failure wins.</t></li>
+  <li><t><strong>Check circuit breakers.</strong> Iterate snapshot breaker <tt>entries</tt> in array order. An entry applies when <tt>scope</tt>/<tt>target</tt> exactly matches call <tt>caller</tt>, call <tt>tool</tt>, call <tt>audience</tt>, or a view <tt>key_refs.kid</tt>. If an applicable entry has <tt>active: true</tt> and <tt>effective_at &lt;= evaluation_time</tt>, deny with <tt>circuit_breaker_active</tt>. Schema already validated scope and timestamp.</t></li>
+  <li><t><strong>Check replay state.</strong> If call <tt>tool</tt> is not in <tt>side_effect_tools</tt>, skip this step and record it as <tt>pass</tt> with null reason. Otherwise require the fresh replay entry (presence at 5.2) and deny <tt>proof_replayed</tt> when <tt>status</tt> is <tt>seen</tt>.</t></li>
+  <li><t><strong>Arguments, extraction, constraints, spend unit.</strong> Fixed substep order: 9.1 surface: enumerate leaf paths under call <tt>arguments</tt>; any path absent from contract <tt>allowed_paths</tt> denies <tt>unexpected_argument</tt>; 9.2 extractor recognition: contract extractors in array order with unknown type deny <tt>unknown_extractor</tt>; then limit extractor and unit-extractor existence in view limit array order, then constraint paths in view constraint array order; any missing extractor denies <tt>unknown_extractor</tt>; 9.3 extraction: contract extractors in array order; missing path/null/ whitespace-only denies <tt>missing_required_argument</tt>; wrong type denies <tt>argument_type_mismatch</tt>; 9.4 constraint typing: view constraint array order; unknown type denies <tt>unknown_constraint_type</tt>; <tt>range</tt> over a non-<tt>number</tt> extractor denies <tt>argument_type_mismatch</tt>; a spend limit whose amount <tt>extractor</tt> does not resolve to a <tt>number</tt> extractor, or whose <tt>unit_extractor</tt> does not resolve to a <tt>string</tt> extractor, denies <tt>argument_type_mismatch</tt>; 9.5 spend units: spend limits in view limit array order; exact extracted unit equality with limit <tt>unit</tt> else <tt>spend_unit_mismatch</tt>; 9.6 predicates: view constraint array order; failed predicate denies <tt>argument_constraint_failed</tt>; then spend limits in view limit array order, where a negative extracted amount denies <tt>argument_constraint_failed</tt>.</t></li>
+  <li><t><strong>Reserve velocity or spend capacity.</strong> Fixed substep order: 10.1 evaluate limits in view limit array order using <xref target="sec-11" sectionFormat="of" format="default"/>; a snapshot that already exceeds a limit denies the first failing limit with <tt>call_rate_exceeded</tt> or <tt>spend_limit_exceeded</tt> and never reaches the store; 10.2 only after 10.1 passes, if the view has no limits, perform no store operation, create no reservation, and pass; otherwise perform the all-or-nothing atomic check and reserve (in <tt>enforce</tt>) or the same capacity check without creating a reservation (in <tt>audit_only</tt>). An atomic check that finds a limit exhausted denies the first failing limit in view order with <tt>call_rate_exceeded</tt> or <tt>spend_limit_exceeded</tt> and creates no reservation, including no partial reservation. A store failure or an unknown result denies <tt>velocity_reservation_failed</tt> by one rule; the receipt reservation state then depends only on confirmation as specified in <xref target="sec-11" sectionFormat="of" format="default"/> and <xref target="sec-12" sectionFormat="of" format="default"/>. The <tt>null</tt> / <tt>released</tt> / <tt>committed</tt> confirmation rule applies only to <tt>enforce</tt>. In <tt>enforce</tt>, do not dispatch, and attempt to release any reservation that may have been created. In <tt>audit_only</tt>, do not create, commit, or release a reservation; a store failure or unknown capacity-check result still denies <tt>velocity_reservation_failed</tt>, and the receipt reservation stays <tt>null</tt>.</t></li>
+  <li><t><strong>Decide and consume.</strong> If any earlier step failed, return deny with the first reason. Otherwise the decision is allow with reason <tt>allowed</tt>. In <tt>enforce</tt> for a side-effect tool, atomically mark the proof identifier <tt>unseen</tt> to <tt>seen</tt> before dispatch, with outcomes in this order: known success continues toward dispatch; a known already-consumed result (including a proof consumed concurrently between step 8 and this mark) denies <tt>proof_replayed</tt>; a known store failure, or an outcome the gate cannot classify, denies <tt>replay_consume_failed</tt>. A successful mark is not reverted, and the gate <bcp14>MUST NOT</bcp14> attempt to revert a mark that may already have been written on an unknown outcome. If step 10 created no reservation, record reservation <tt>null</tt>; apply the release-confirmation rule only when a reservation was created. A view with no limits creates no reservation, and a later mark denial on that call still denies with the mark reason while the receipt reservation stays <tt>null</tt>. Do not record <tt>committed</tt> for a reservation that was never created. For a created reservation, on a step 11 denial or on an unknown mark outcome: do not dispatch; attempt to release the reservation created at step 10; record <tt>released</tt> only when release is confirmed; record <tt>committed</tt> when release cannot be confirmed. <tt>audit_only</tt> does not mark the proof and does not mutate reservations. On confirmed dispatch, commit the reservation only when one was created; if step 10 created no reservation, the receipt reservation stays <tt>null</tt>. On definite pre-dispatch failure after allow, for a created reservation attempt to release it and record <tt>released</tt> only when release is confirmed, otherwise <tt>committed</tt>. A definite pre-dispatch failure leaves a successful proof mark <tt>seen</tt> only when step 11 marked the proof (an <tt>enforce</tt> side-effect tool); a decision that performed no mark leaves no proof mark.</t></li>
+</ol>
+<t>Store result classes. The atomic check-and-reserve result is one of: capacity available; one or more named limits exhausted (naming the exhausted limits so the gate denies the first failing limit in view order); store failure; unknown. In <tt>audit_only</tt>, the capacity check returns the same result classes and creates no reservation. An atomic check-and-reserve result is an input only when step 10 performs the store operation; a view with no limits performs no store operation. The proof-mark result is one of: marked; already consumed; store failure; unknown. A proof-mark result is an input only for an <tt>enforce</tt> decision on a side-effect tool; other decisions do not perform the mark.</t>
+</section>
+<section anchor="sec-11">
+  <name>Velocity: Reserve, Commit, and Release</name>
+<t>This document decides one effective view. Limits in force are exactly the view <tt>limits</tt>; there are no contract limits and no multi-view intersection.</t>
+<t>Usage uses the snapshot pre-aggregated model. For a limit with snapshot window <tt>id</tt>, usage as of the snapshot is <tt>committed + reserved</tt>. Freshness of the snapshot is what makes that aggregate current. The gate does not re-filter individual reservations. For a <tt>calls</tt> limit, <tt>requested_amount</tt> is the integer <tt>1</tt>. For a <tt>spend</tt> limit, <tt>requested_amount</tt> is the numeric value extracted by the limit's <tt>extractor</tt> and <bcp14>MUST</bcp14> be <tt>&gt;= 0</tt>, as enforced at step 9; the unit is checked at step 9. A call passes when:</t>
+<t><tt>committed + reserved + requested_amount &lt;= limit</tt>.</t>
+<t>Every limit present in the view is checked; a shorter child window does not replace an ancestor limit. If any limit fails, the corresponding code from the first failing limit in view array order wins.</t>
+<t>In <tt>enforce</tt>, when the view has one or more limits, passing all limits <bcp14>MUST</bcp14> atomically create a reservation for every applicable limit. A reservation records limit identity, requested amount, creation time, and <tt>reservation_ttl</tt>. The atomic check-and-reserve is all-or-nothing: if it finds a limit exceeded, it denies the first failing limit in view order with <tt>call_rate_exceeded</tt> or <tt>spend_limit_exceeded</tt> and creates no reservation, including no partial reservation.</t>
+<t>A store failure or an unknown check-and-reserve result uses one rule: both deny <tt>velocity_reservation_failed</tt>. In <tt>enforce</tt>, do not dispatch, and attempt to release any reservation that may have been created. In <tt>audit_only</tt>, keep the deny reason and forward the call; create and release no reservation. In <tt>enforce</tt>, the receipt reservation state then depends only on confirmation: <tt>null</tt> when the gate confirms that no reservation was created; <tt>released</tt> when the gate confirms that a reservation was created and that release succeeded; <tt>committed</tt> when creation or release cannot be confirmed. Record <tt>released</tt> only after that release is confirmed. The reason stays <tt>velocity_reservation_failed</tt> in all three cases; only the reservation state changes. A timeout uses this same rule; classify it by what the gate can confirm, not by whether the store called the outcome a failure or an unknown result.</t>
+<t>In <tt>audit_only</tt>, when the view has one or more limits, perform the same atomic capacity check and record the same reason without creating a reservation. An unknown capacity-check result or a capacity-check store failure still denies <tt>velocity_reservation_failed</tt>, the gate creates no reservation, and the receipt reservation stays <tt>null</tt>. The <tt>null</tt> / <tt>released</tt> / <tt>committed</tt> confirmation rule applies only to <tt>enforce</tt>. A view with no limits calls the store in neither disposition.</t>
+<t>If no reservation was created, record reservation <tt>null</tt>, including after a step 11 denial.</t>
+<t>After a reservation is created:</t>
+<ul>
+  <li><t>On confirmed dispatch, commit it, adding it to committed usage at the execution timestamp.</t></li>
+  <li><t>Before dispatch, or on a definite failure before any side effect, attempt to release it; record <tt>released</tt> only when release is confirmed, and <tt>committed</tt> when release cannot be confirmed.</t></li>
+  <li><t>A step 11 denial after the reservation was created (including <tt>proof_replayed</tt> and <tt>replay_consume_failed</tt>), or an unknown proof-mark outcome, does not dispatch and attempts to release the reservation; record <tt>released</tt> only when release is confirmed, otherwise <tt>committed</tt>.</t></li>
+  <li><t>Release confirmation applies to every release path above: confirmed successful release records <tt>released</tt>; an unconfirmed release records <tt>committed</tt>. Do not dispatch on a deny. An unconfirmed release is not a silent release; <tt>committed</tt> ensures capacity is not treated as free. In <tt>audit_only</tt>, no reservation is created or released and the receipt records <tt>null</tt>.</t></li>
+  <li><t>If dispatch outcome is unknown, or <tt>reservation_ttl</tt> elapses without an explicit release, the reservation <bcp14>MUST</bcp14> resolve to final state <tt>committed</tt> and remain in the window. It <bcp14>MUST NOT</bcp14> be silently released. <tt>unresolved</tt> is not a final receipt state.</t></li>
+  <li><t>An expired reservation <bcp14>MUST NOT</bcp14> be dispatched. If dispatch has not occurred before <tt>reservation_ttl</tt>, the gate re-runs the entire procedure. A re-run is a new decision: it fixes a fresh evaluation time and loads fresh live state with current <tt>as_of</tt> and <tt>observed_at</tt>, rather than reusing the prior snapshot or timestamp. The expired reservation is retained as <tt>committed</tt> before the re-run, so the fresh snapshot reflects it in <tt>committed</tt> usage. No re-run exception is granted for replay: the ordinary step 8 and step 11 checks apply. A conforming state provider returns the consumed proof status, <tt>seen</tt>, after a successful mark. The gate still applies step 8 to the snapshot it received: because the first decision already marked the proof <tt>seen</tt> at step 11 and that mark is not reverted, the fresh snapshot shows <tt>seen</tt> and a side-effect tool denies with <tt>proof_replayed</tt> at step 8, creating no new reservation. If the snapshot says <tt>unseen</tt> but the step 11 atomic mark finds the proof already consumed, step 11 denies with <tt>proof_replayed</tt>. A genuinely new dispatch requires a new proof identifier in a new view. The receipt from the first decision continues to record its reservation as <tt>committed</tt>; the re-run produces a second receipt, which records <tt>null</tt> reservations when the re-run denies before step 10.</t></li>
+</ul>
+<t>In <tt>audit_only</tt>, the gate computes the same usage check but <bcp14>MUST NOT</bcp14> create, commit, or release a reservation. Missing velocity state is <tt>live_state_missing</tt> at step 5; malformed or incomplete velocity state is <tt>live_state_invalid</tt> at step 5.</t>
+</section>
+<section anchor="sec-12">
+  <name>Disposition and Receipt</name>
+<t><tt>enforce</tt> blocks a <tt>deny</tt>. <tt>audit_only</tt> records the same <tt>decision</tt> and <tt>reason_code</tt> enforcement would produce and forwards the call. A failed check in <tt>audit_only</tt> remains <tt>decision: deny</tt> and <bcp14>MUST NOT</bcp14> be recorded as success or use an allow code. <tt>action_taken</tt> is <tt>blocked</tt> for an <tt>enforce</tt> deny and <tt>forwarded</tt> otherwise.</t>
+<t>An invalid evaluation time or disposition produces no gate decision and no conforming receipt, as stated in <xref target="sec-3" sectionFormat="of" format="default"/>; no reason code is defined.</t>
+<t>After an <tt>allow</tt>, a definite pre-dispatch failure keeps <tt>decision: allow</tt> and <tt>reason_code: allowed</tt>. If step 10 created no reservation, the receipt reservation stays <tt>null</tt>. If a reservation was created, the gate attempts to release it and records <tt>released</tt> when release is confirmed and <tt>committed</tt> when release cannot be confirmed. A successful proof mark is left <tt>seen</tt> only when step 11 marked the proof (an <tt>enforce</tt> side-effect tool); a decision that performed no mark leaves no proof mark. KAT-55 is an example of confirmed release.</t>
+<t>Every decision produces a receipt with these <bcp14>REQUIRED</bcp14> members:</t>
+<ul>
+  <li><t><tt>version</tt>: integer <tt>0</tt>.</t></li>
+  <li><t><tt>receipt_id</tt>: implementation-chosen unique identifier; not deterministic.</t></li>
+  <li><t><tt>evaluation_time</tt>: the UTC instant used.</t></li>
+  <li><t><tt>disposition</tt>: <tt>enforce</tt> or <tt>audit_only</tt>.</t></li>
+  <li><t><tt>decision</tt>: <tt>allow</tt> or <tt>deny</tt>.</t></li>
+  <li><t><tt>reason_code</tt>: exact string from <xref target="sec-13" sectionFormat="of" format="default"/>.</t></li>
+  <li><t><tt>action_taken</tt>: <tt>blocked</tt> or <tt>forwarded</tt>.</t></li>
+  <li><t><tt>call_binding</tt>: always an object with <tt>tool</tt>, <tt>caller</tt>, <tt>audience</tt>, and <tt>call_digest</tt>. If step 1 fails, all four members are <tt>null</tt>.</t></li>
+  <li><t><tt>view_sha256</tt>: gate-computed view digest when step 2 passes, otherwise <tt>null</tt>.</t></li>
+  <li><t><tt>contract_id</tt>: contract identifier when the contract text parsed and contained it, including when step 4 later rejects the contract; <tt>null</tt> when no contract was selected/parsed or step 4 was not reached.</t></li>
+  <li><t><tt>state</tt>: exact parsed snapshot value when the provider snapshot text parsed, including when step 5 later denies validation or freshness; <tt>null</tt> when the provider supplied no snapshot text, the provider snapshot was unparsable, or step 5 was not reached. The receipt <bcp14>MUST NOT</bcp14> copy a caller-supplied snapshot into <tt>state</tt>. A state reference is not conforming.</t></li>
+  <li><t><tt>checks</tt>: array of exactly 11 objects <tt>{"step": 1..11, "result": "pass"|"fail"|"not_run", "reason_code": string|null}</tt>. Steps before the first failure are <tt>pass</tt> with null reason (including a skipped step 8); the first failing step is <tt>fail</tt> with the reason; all later steps are <tt>not_run</tt> with null reason. If all pass, every step is <tt>pass</tt> with null reason.</t></li>
+  <li><t><tt>reservation</tt>: <tt>null</tt> when none was created (including all denials before step 10, all <tt>audit_only</tt> calls, a step 11 denial after a no-limit decision that created no reservation, and an allow that created no reservation, including after confirmed dispatch, unknown dispatch outcome, TTL expiry, or definite pre-dispatch failure), otherwise an object with an implementation-chosen reservation identifier (not deterministic) and final state <tt>committed</tt> or <tt>released</tt>. For an <tt>enforce</tt> store failure or unknown check-and-reserve result, the three confirmation cases apply: <tt>null</tt> when the gate confirms that no reservation was created, <tt>released</tt> when the gate confirms creation and successful release, and <tt>committed</tt> when creation or release cannot be confirmed. <tt>audit_only</tt> always records <tt>null</tt>. For any created reservation, confirmed release records <tt>released</tt> and unconfirmed release records <tt>committed</tt>, including a step 11 denial, an unknown proof-mark outcome, and a definite pre-dispatch failure after allow. Unresolved dispatch outcomes and TTL expiry of a created reservation resolve to <tt>committed</tt>.</t></li>
+</ul>
+<t>Receipts <bcp14>MUST NOT</bcp14> contain raw argument values, prompts, tokens, or secrets.</t>
+<t>Conformance is the decision procedure and receipt contents. A conforming receipt assertion <bcp14>MUST</bcp14> check every deterministic member and the null rules for early-denial cases. Deterministic members are <tt>decision</tt>, <tt>reason_code</tt>, <tt>call_binding</tt>, <tt>view_sha256</tt>, <tt>contract_id</tt>, <tt>state</tt>, <tt>checks</tt>, <tt>disposition</tt>, <tt>action_taken</tt>, <tt>evaluation_time</tt>, and <tt>reservation</tt> final state; <tt>receipt_id</tt> and the reservation identifier are not deterministic. Receipt signature production and verification are deferred. A consumer treats an unknown <tt>reason_code</tt> as a denial.</t>
+</section>
+<section anchor="sec-13">
+  <name>Reason Codes</name>
+<t>Reason codes are lowercase ASCII strings private to this document; no IANA registry is requested. Codes compare exactly. Any code outside this table is a denial. Row order reflects intra-step priority where applicable.</t>
+<table anchor="tbl-1">
+  <name>Reason Codes table 1</name>
+  <thead><tr>
+    <th>Code</th>
+    <th>Step</th>
+    <th>Condition</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td><tt>allowed</tt></td>
+      <td>11</td>
+      <td>All steps passed.</td>
+    </tr>
+    <tr>
+      <td><tt>call_malformed</tt></td>
+      <td>1</td>
+      <td>Call bytes are invalid JSON, non-UTF-8, BOM-prefixed, have duplicate members, uncanonicalizable strings, inadmissible numbers, or wrong/missing/extra typed members.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_view_invalid</tt></td>
+      <td>2</td>
+      <td>View unavailable, caller-supplied (the required provider view is absent and only a caller view was offered), BOM-prefixed, unparsable, violates closed schema, has duplicate members (including names that match only after unescaping), uncanonicalizable strings, duplicate key/limit ids or tools, invalid constraint shape, negative call or spend limit, missing <tt>call_digest</tt>, invalid timestamps/numbers, or empty <tt>key_refs</tt>. A caller view beside a valid provider view is not a denial.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_issuer_untrusted</tt></td>
+      <td>3</td>
+      <td>View <tt>issuer</tt> is not in configuration <tt>trusted_issuers</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_caller_mismatch</tt></td>
+      <td>3</td>
+      <td>View <tt>caller</tt> differs from call <tt>caller</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_audience_mismatch</tt></td>
+      <td>3</td>
+      <td>View <tt>audience</tt> differs from call <tt>audience</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_not_yet_valid</tt></td>
+      <td>3</td>
+      <td>Evaluation time precedes view <tt>valid_from</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_expired</tt></td>
+      <td>3</td>
+      <td>Evaluation time is at or after view <tt>valid_until</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>tool_not_allowed</tt></td>
+      <td>3</td>
+      <td>Call <tt>tool</tt> is not in view <tt>tools</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>call_binding_mismatch</tt></td>
+      <td>3</td>
+      <td>View <tt>call_digest</tt> differs from computed call digest.</td>
+    </tr>
+    <tr>
+      <td><tt>unregistered_tool_contract</tt></td>
+      <td>4</td>
+      <td>No contract registered for exact tool identity, or selected contract text is absent or empty.</td>
+    </tr>
+    <tr>
+      <td><tt>contract_invalid</tt></td>
+      <td>4</td>
+      <td>Present contract text is unparsable, or contract violates closed schema, mismatches tool/configured constraint set, has invalid or prohibited path segments, duplicate extractor paths, or omits a view constraint path from <tt>allowed_paths</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>live_state_missing</tt></td>
+      <td>5</td>
+      <td>State provider returned no snapshot (a caller-supplied snapshot is ignored), or a required snapshot component, key entry, limit window, or required replay entry is absent.</td>
+    </tr>
+    <tr>
+      <td><tt>live_state_stale</tt></td>
+      <td>5</td>
+      <td>A snapshot component exceeds configured <tt>max_age</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>live_state_invalid</tt></td>
+      <td>5</td>
+      <td>Present snapshot text is unparsable, or snapshot violates closed schema, wrong <tt>version</tt>, incomplete state, unknown breaker scope, <tt>grace_until</tt> on non-grace key, negative or wrong-type velocity balance (including fractional call balance), inconsistent timestamps/windows/proof id, or extra window.</td>
+    </tr>
+    <tr>
+      <td><tt>key_epoch_mismatch</tt></td>
+      <td>6</td>
+      <td>Snapshot key epoch differs from view key reference epoch.</td>
+    </tr>
+    <tr>
+      <td><tt>key_revoked</tt></td>
+      <td>6</td>
+      <td>Required key status is <tt>revoked</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>key_not_valid</tt></td>
+      <td>6</td>
+      <td>Key outside <tt>[not_before, not_after)</tt>, or grace without usable <tt>grace_until</tt>/outside window.</td>
+    </tr>
+    <tr>
+      <td><tt>authorization_revoked</tt></td>
+      <td>6</td>
+      <td>Fresh revocation result reports authorization revoked.</td>
+    </tr>
+    <tr>
+      <td><tt>circuit_breaker_active</tt></td>
+      <td>7</td>
+      <td>Applicable breaker active with <tt>effective_at &lt;= evaluation_time</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>proof_replayed</tt></td>
+      <td>8, 11</td>
+      <td>Replay status is <tt>seen</tt>, or the step 11 atomic mark finds the proof already consumed.</td>
+    </tr>
+    <tr>
+      <td><tt>unexpected_argument</tt></td>
+      <td>9</td>
+      <td>Present leaf argument path absent from contract <tt>allowed_paths</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>unknown_extractor</tt></td>
+      <td>9</td>
+      <td>Extractor type outside named set, or limit/constraint path lacks an extractor.</td>
+    </tr>
+    <tr>
+      <td><tt>missing_required_argument</tt></td>
+      <td>9</td>
+      <td>Required path absent, null, or whitespace-only.</td>
+    </tr>
+    <tr>
+      <td><tt>argument_type_mismatch</tt></td>
+      <td>9</td>
+      <td>Extracted value wrong type, array traversal, <tt>range</tt> over non-<tt>number</tt> extractor, non-<tt>number</tt> spend amount extractor, or non-<tt>string</tt> spend unit extractor.</td>
+    </tr>
+    <tr>
+      <td><tt>unknown_constraint_type</tt></td>
+      <td>9</td>
+      <td>Constraint type not defined by named constraint set.</td>
+    </tr>
+    <tr>
+      <td><tt>spend_unit_mismatch</tt></td>
+      <td>9</td>
+      <td>Extracted unit differs from spend limit <tt>unit</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>argument_constraint_failed</tt></td>
+      <td>9</td>
+      <td>Constraint predicate evaluates false (including type-incomparable <tt>exact</tt> value) or extracted spend amount is negative.</td>
+    </tr>
+    <tr>
+      <td><tt>velocity_reservation_failed</tt></td>
+      <td>10</td>
+      <td>A store failure (including a store failure that cannot complete the check-and-reserve) or an unknown check-and-reserve result. Reservation state follows the confirmation rule: <tt>null</tt> when confirmed none created, <tt>released</tt> when confirmed created and released, <tt>committed</tt> when creation or release cannot be confirmed; <tt>audit_only</tt> records <tt>null</tt>.</td>
+    </tr>
+    <tr>
+      <td><tt>call_rate_exceeded</tt></td>
+      <td>10</td>
+      <td>Call-count limit would be exceeded, including when an atomic check finds this limit exhausted.</td>
+    </tr>
+    <tr>
+      <td><tt>spend_limit_exceeded</tt></td>
+      <td>10</td>
+      <td>Spend limit would be exceeded, including when an atomic check finds this limit exhausted.</td>
+    </tr>
+    <tr>
+      <td><tt>replay_consume_failed</tt></td>
+      <td>11</td>
+      <td>Atomic <tt>unseen</tt> to <tt>seen</tt> proof consumption failed because the store could not complete it or the mark outcome is unknown. An already-consumed result is not a store failure and is <tt>proof_replayed</tt>.</td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-14">
+  <name>Known-Answer Tests</name>
+<t>All KATs use evaluation time <tt>2026-12-17T00:00:00Z</tt>, disposition <tt>enforce</tt> unless stated, and the common configuration, contract, view, call, and snapshot below with only the stated change. Each JSON fixture is exact UTF-8 text; each digest is computed from the displayed canonical line with no trailing newline, and a mismatch is a vector defect. Each KAT requires a receipt assertion: verify every deterministic member, the null rules for early denials, and the <tt>checks</tt> array derived from the first failing step (pass before, fail at, and not_run after).</t>
+<section anchor="sec-14-1">
+  <name>Common fixture</name>
+<t>Common gate configuration canonical text:</t>
+<sourcecode type="text">
+{"constraint_set":{"id":"cxp-gate-1","version":"1"},"max_age":{"breakers":10,"key":10,"replay":10,"revocation":10,"velocity":10},"reservation_ttl":30,"side_effect_tools":["refund"],"trusted_issuers":["https://auth.example"]}
+</sourcecode>
+<t>Common call canonical bytes:</t>
+<sourcecode type="text">
+{"arguments":{"amount":50,"currency":"USD","reason":"customer"},"audience":"https://api.example","caller":"agent:1","tool":"refund"}
+</sourcecode>
+<t>Common call digest: <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></t>
+<t>Common view canonical bytes:</t>
+<sourcecode type="text">
+{"audience":"https://api.example","call_digest":"f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201","caller":"agent:1","constraints":[{"constraint_type":"exact","path":"arguments.currency","value":"USD"},{"constraint_type":"exact","path":"arguments.reason","value":"customer"},{"constraint_type":"range","max":100,"min":0,"path":"arguments.amount"}],"issuer":"https://auth.example","key_refs":[{"epoch":3,"kid":"k1"}],"limits":[{"id":"call-60","kind":"calls","limit":10,"window_seconds":60},{"extractor":"arguments.amount","id":"spend-300","kind":"spend","limit":500,"unit":"USD","unit_extractor":"arguments.currency","window_seconds":300}],"proof":{"id":"proof-1"},"tools":["refund"],"valid_from":"2026-12-16T00:00:00Z","valid_until":"2026-12-18T00:00:00Z","version":0}
+</sourcecode>
+<t>Common view digest (<tt>view_sha256</tt>): <tt>819317124fb2550539ccaeeca5aee47dea554784e9c0b6be01e182e184293348</tt></t>
+<t>Common contract canonical bytes:</t>
+<sourcecode type="text">
+{"allowed_paths":["arguments.amount","arguments.currency","arguments.reason"],"constraint_set":{"id":"cxp-gate-1","version":"1"},"contract_id":"refund-v1","extractors":[{"path":"arguments.amount","type":"number"},{"path":"arguments.currency","type":"string"},{"path":"arguments.reason","type":"string"}],"tool":"refund","version":0}
+</sourcecode>
+<t>Common snapshot canonical bytes:</t>
+<sourcecode type="text">
+{"breakers":{"as_of":"2026-12-17T00:00:00Z","complete":true,"entries":[]},"key":{"as_of":"2026-12-17T00:00:00Z","entries":[{"epoch":3,"kid":"k1","not_after":"2027-01-01T00:00:00Z","not_before":"2026-01-01T00:00:00Z","status":"active"}]},"observed_at":"2026-12-17T00:00:00Z","replay":{"as_of":"2026-12-17T00:00:00Z","complete":true,"proof_id":"proof-1","status":"unseen"},"revocation":{"as_of":"2026-12-17T00:00:00Z","authorization_status":"valid","complete":true},"snapshot_id":"s1","velocity":{"as_of":"2026-12-17T00:00:00Z","store_id":"v1","windows":[{"committed":2,"id":"call-60","kind":"calls","reserved":0},{"committed":150,"id":"spend-300","kind":"spend","reserved":0}]},"version":0}
+</sourcecode>
+</section>
+<section anchor="sec-14-2">
+  <name>Recomputed digests for mutating vectors</name>
+<t>Applying the stated change to the common object and <xref target="RFC8785"/> canonicalizing yields:</t>
+<table anchor="tbl-2">
+  <name>Recomputed digests for mutating vectors table 2</name>
+  <thead><tr>
+    <th>Vector</th>
+    <th>Mutated call digest</th>
+    <th>Mutated view digest</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-06</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>a16a98c6f94251ac564826a6db83a6644a54897e54398268adc1dbef74792073</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-09</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>18444f5a78243d982687275e1454fa0fcf318ea8486d1d92bbe5bebc2dba65b0</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-10</td>
+      <td><tt>288a4b964d532838168a9fe1b54f7fba99596a2386885cf9cab06aaf3b5b7885</tt></td>
+      <td><tt>3360b4d041f5be0969ecf588d9cb327a8b4194ec8248b56fcab579ecfd819132</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-15</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>08d9c685ff6dd57f1905c20e47b1039ac1f8c6e751ce302304b581bff5bcdf12</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-16</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>4726875781ec05362b078ff6dfb7df4fbf41e749ea4ea45944c3a7e44bcef4ef</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-17</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>4357580e921a4c2c655f0c2b3aec1c4db3714a7301fe22e5dafebb79ec45d551</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-18</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>61d693940c7aff661557bb56d48f404c8b6a0821b0180c17ed4f5ca9662ddffa</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-19</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>997d56a02aaea343dd1a4f61eb54549749ad50d70370f863f485e445e698c11f</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-20</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>d21291316bca01334483268b5921728995ee433f21019f2a286ddb6c4cfd0627</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-27</td>
+      <td><tt>ff34c181215ea1ca80fba5223e57ebf5fc722ffddb4eeeaa204a520be5d11de9</tt></td>
+      <td><tt>e21d57bafa9ae8c7757bc98ec9b4040945a190dc018a5f89c94518e05ebe6a14</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-28</td>
+      <td><tt>1712be32062a36ec4816b198c315e83933019b605ef7ae5d9ee0bad19b31d089</tt></td>
+      <td><tt>3b3530e8a60493fccee3a4336b5eacb0f684881458dc88b09dc10da94dfde0e0</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-32</td>
+      <td><tt>3b7ccf46448cd184408222cc7b63a44f2773db78087bbb80c36ac4758bd12afb</tt></td>
+      <td><tt>38f4c741db807239cac8588deee1e63c3fb4ca01523a6275f95ff4860b3bbe36</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-33</td>
+      <td><tt>3c211e878d3b985243dd898449d7dfd32af6fcd236987f5227e31c24cab4c13d</tt></td>
+      <td><tt>3d5d3fab06c80e31797d0ad414c91a7fcf549982264e1acb31f8e3d3a2cb5085</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-79</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>3b6664e35d1cce5111c9b57022f97848d30a47000dbb65f1ce2556b81ef16a5a</tt></td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-14-3">
+  <name>Decision vectors</name>
+<t>Where a vector mutates the call or view, the mutated canonical value is the common object with the stated change, and call/view digests are recomputed and published in <xref target="sec-14-2" sectionFormat="of" format="default"/> or below. Where the call changes, view <tt>call_digest</tt> is updated unless the test is specifically a binding mismatch. Snapshot changes do not alter view digests.</t>
+<table anchor="tbl-3">
+  <name>Decision vectors table 3</name>
+  <thead><tr>
+    <th>Test</th>
+    <th>Change from common fixture</th>
+    <th>Expected decision</th>
+    <th>Expected reason</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-01 Allow</td>
+      <td>None; in <tt>enforce</tt> dispatch is confirmed, so reservation is <tt>committed</tt> as in KAT-54.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-02 Stale state</td>
+      <td>Set all snapshot component <tt>as_of</tt> and <tt>observed_at</tt> to <tt>2026-12-16T23:59:00Z</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_stale</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-03 Revoked key</td>
+      <td>Set key entry <tt>status</tt> to <tt>revoked</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_revoked</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-04 Active breaker</td>
+      <td>Set <tt>breakers.entries</tt> to <tt>[{"scope":"tool","target":"refund","active":true,"effective_at":"2026-12-16T23:59:00Z"}]</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>circuit_breaker_active</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-05 Spend cap</td>
+      <td>Set <tt>spend-300.committed</tt> to <tt>480</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>spend_limit_exceeded</tt>; reservation <tt>null</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-06 Unknown constraint</td>
+      <td>Change <tt>reason</tt> constraint <tt>constraint_type</tt> to <tt>regex</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>unknown_constraint_type</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-07 Missing state</td>
+      <td>Remove <tt>revocation</tt> from snapshot.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_missing</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-08 Audit-only deny</td>
+      <td>Use KAT-02 snapshot with disposition <tt>audit_only</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_stale</tt>; <tt>action_taken: forwarded</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-09 Shorter child window</td>
+      <td>Set parent <tt>call-60.committed</tt> to <tt>10</tt>; append view limit <tt>{"id":"call-10","kind":"calls","limit":2,"window_seconds":10}</tt>; append snapshot window <tt>{"id":"call-10","kind":"calls","committed":0,"reserved":0}</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_rate_exceeded</tt>; reservation <tt>null</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-10 Missing argument</td>
+      <td>Remove <tt>reason</tt> from call arguments; keep view constraint and contract <tt>allowed_paths</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>missing_required_argument</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-11 Grace valid</td>
+      <td>Set key <tt>status</tt> to <tt>grace</tt> and <tt>grace_until</tt> to <tt>2026-12-17T00:01:00Z</tt>; in <tt>enforce</tt> dispatch is confirmed, so reservation is <tt>committed</tt> as in KAT-54.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-12 Grace expired</td>
+      <td>Set key <tt>status</tt> to <tt>grace</tt> and <tt>grace_until</tt> to <tt>2026-12-17T00:00:00Z</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_not_valid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-13 Grace without end</td>
+      <td>Set key <tt>status</tt> to <tt>grace</tt> and omit <tt>grace_until</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_not_valid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-14 Key epoch mismatch</td>
+      <td>Set snapshot key <tt>epoch</tt> to <tt>4</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_epoch_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-15 Expired authorization</td>
+      <td>Set view <tt>valid_until</tt> to <tt>2026-12-17T00:00:00Z</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_expired</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-16 Not yet valid</td>
+      <td>Set view <tt>valid_from</tt> to <tt>2026-12-17T00:00:01Z</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_not_yet_valid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-17 Caller mismatch</td>
+      <td>Set view <tt>caller</tt> to <tt>agent:2</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_caller_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-18 Audience mismatch</td>
+      <td>Set view <tt>audience</tt> to <tt>https://other.example</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_audience_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-19 Tool not allowed</td>
+      <td>Set view <tt>tools</tt> to <tt>["other"]</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>tool_not_allowed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-20 Call-digest mismatch</td>
+      <td>Set view <tt>call_digest</tt> to 64 zero characters.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_binding_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-21 Incomplete revocation</td>
+      <td>Set <tt>revocation.complete</tt> to <tt>false</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-22 Incomplete breakers</td>
+      <td>Set <tt>breakers.complete</tt> to <tt>false</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-23 Fresh revoked artifact</td>
+      <td>Set <tt>revocation.authorization_status</tt> to <tt>revoked</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_revoked</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-24 Caller-supplied view</td>
+      <td>Omit configured-provider view; submit caller view.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-25 Missing view member</td>
+      <td>Omit <tt>version</tt> from view.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-26 Audit-only allow</td>
+      <td>Set disposition to <tt>audit_only</tt>.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt>; <tt>action_taken: forwarded</tt>; reservation <tt>null</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-27 Unexpected argument</td>
+      <td>Add call argument <tt>destination</tt> = <tt>"acct-2"</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>unexpected_argument</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-28 Spend unit mismatch</td>
+      <td>Set call <tt>currency</tt> to <tt>EUR</tt>; set view currency constraint <tt>value</tt> to <tt>EUR</tt>; keep limit <tt>unit: "USD"</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>spend_unit_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-29 Replay seen</td>
+      <td>Set <tt>replay.status</tt> to <tt>seen</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>proof_replayed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-30 Missing replay state</td>
+      <td>Remove <tt>replay</tt> while tool is in <tt>side_effect_tools</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_missing</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-31 Stale revocation, good status</td>
+      <td>Set <tt>revocation.as_of</tt> to <tt>2026-12-16T23:59:00Z</tt>, status <tt>valid</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_stale</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-32 Constraint failed</td>
+      <td>Set call <tt>amount</tt> to <tt>150</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>argument_constraint_failed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-33 Argument type</td>
+      <td>Set call <tt>amount</tt> to <tt>"50"</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>argument_type_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-34 Unknown extractor</td>
+      <td>Set contract <tt>amount</tt> extractor <tt>type</tt> to <tt>object</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>unknown_extractor</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-35 Missing velocity window</td>
+      <td>Remove <tt>spend-300</tt> snapshot window.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_missing</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-36 Missing contract</td>
+      <td>Register no contract for <tt>refund</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>unregistered_tool_contract</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-37 Contract set mismatch</td>
+      <td>Set contract <tt>constraint_set.version</tt> to <tt>2</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>contract_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-38 Precedence key over breaker</td>
+      <td>Set key <tt>status</tt> to <tt>revoked</tt> and KAT-04 breaker.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_revoked</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-39 Precedence state over key</td>
+      <td>Set KAT-02 stale snapshot and KAT-03 revoked key.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_stale</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-40 Precedence call over state</td>
+      <td>Send malformed call bytes and KAT-02 stale snapshot.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_malformed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-41 Unknown breaker scope</td>
+      <td>Set breaker entry <tt>scope</tt> to <tt>"tenant"</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-42 Empty key references</td>
+      <td>Set view <tt>key_refs</tt> to <tt>[]</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-43 Unknown contract member</td>
+      <td>Add member <tt>limits</tt> to contract.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>contract_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-44 Unknown snapshot member</td>
+      <td>Add member <tt>extra</tt> to snapshot.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-45 Unknown view member</td>
+      <td>Add member <tt>extra</tt> to view.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-46 Missing velocity component</td>
+      <td>Remove <tt>velocity</tt> from snapshot.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_missing</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-47 Array argument</td>
+      <td>Set call <tt>arguments.amount</tt> to <tt>[50]</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>argument_type_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-48 Whitespace-only argument</td>
+      <td>Set call <tt>reason</tt> to <tt>"  "</tt> (two spaces).</td>
+      <td><tt>deny</tt></td>
+      <td><tt>missing_required_argument</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-49 Untrusted issuer</td>
+      <td>Set view <tt>issuer</tt> to <tt>https://untrusted.example</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_issuer_untrusted</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-50 Precedence step 3</td>
+      <td>Set view <tt>caller</tt> to <tt>agent:2</tt> and <tt>valid_until</tt> to <tt>2026-12-17T00:00:00Z</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_caller_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-51 Precedence step 6</td>
+      <td>Set snapshot key <tt>epoch</tt> to <tt>4</tt> and <tt>status</tt> to <tt>revoked</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>key_epoch_mismatch</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-52 Precedence step 9</td>
+      <td>Remove call <tt>reason</tt> and set call <tt>amount</tt> to <tt>150</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>missing_required_argument</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-53 Precedence step 10</td>
+      <td>Set snapshot <tt>call-60.committed</tt> to <tt>10</tt> and <tt>spend-300.committed</tt> to <tt>480</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_rate_exceeded</tt>; reservation <tt>null</tt></td>
+    </tr>
+  </tbody>
+</table>
+<t>Additional recomputed digests for mutating precedence vectors:</t>
+<table anchor="tbl-4">
+  <name>Decision vectors table 4</name>
+  <thead><tr>
+    <th>Vector</th>
+    <th>Mutated call digest</th>
+    <th>Mutated view digest</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-50</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>b0205c3733bd6f4edbe28d54456a23cc402bec5bcc50630e2f848ff1d281f048</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-52</td>
+      <td><tt>6550ba9651fea6fe51eb7ea757c28c87520f725f4b69a747a497e722acdc249d</tt></td>
+      <td><tt>653a8a9980fb5dbc9acfdeb8fbf54685d5416ff74e3177cf4f12111d10b2bc88</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-47</td>
+      <td><tt>507b67716f5b86bbcafd3abef94324a9e8f5a4c7ff1fae9d3deb31953382ab1f</tt></td>
+      <td><tt>a126ac45f42faa07554dafbab9d5d87982b0372af813b2a0f046e6897ad04990</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-48</td>
+      <td><tt>14e2a71cc1e7cfdf65855ac8dbc6a67d69526e2a92f2cf92ecd9546c9c0053c4</tt></td>
+      <td><tt>702d69d23df8311dd47f9811ef5e0e5928c0486c92cb74172138d97e3459a2d1</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-49</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>f3bc9cc2d0d1dda16e24928bbc69bc887070788c202111663cecf9ac5e4477ed</tt></td>
+    </tr>
+  </tbody>
+</table>
+</section>
+<section anchor="sec-14-4">
+  <name>Reservation, replay, and effect vectors</name>
+<t>These use <tt>reservation_ttl</tt> of 30 seconds and state expected decision, reason, and final reservation state.</t>
+<table anchor="tbl-5">
+  <name>Reservation, replay, and effect vectors table 5</name>
+  <thead><tr>
+    <th>Test</th>
+    <th>Condition</th>
+    <th>Expected decision</th>
+    <th>Expected reason</th>
+    <th>Reservation state</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-54 Commit</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; dispatch confirmed.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td><tt>committed</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-55 Post-decision release</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; definite pre-dispatch failure before side effect; release confirmed.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td><tt>released</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-56 Unresolved resolves committed</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; dispatch outcome unknown or 30 seconds elapse without release.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td><tt>committed</tt>; not released</td>
+    </tr>
+    <tr>
+      <td>KAT-57 Expired reservation re-run</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; dispatch does not occur before 30 seconds elapse, so the first reservation is retained as <tt>committed</tt>. The re-run fixes a new evaluation time <tt>2026-12-17T00:00:30Z</tt> and loads a fresh snapshot with <tt>as_of</tt> and <tt>observed_at</tt> set to <tt>2026-12-17T00:00:30Z</tt>, <tt>replay.status: "seen"</tt>, and <tt>call-60.committed: 3</tt>, <tt>spend-300.committed: 200</tt>.</td>
+      <td>Re-run <tt>deny</tt></td>
+      <td>Re-run <tt>proof_replayed</tt></td>
+      <td>First <tt>committed</tt>; re-run <tt>null</tt> (steps 1-7 pass, step 8 fails, steps 9-11 <tt>not_run</tt>)</td>
+    </tr>
+    <tr>
+      <td>KAT-58 Atomic reservation failure</td>
+      <td>Store cannot complete the check-and-reserve; the gate confirms that no reservation was created.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>velocity_reservation_failed</tt></td>
+      <td><tt>null</tt>; confirmed none created</td>
+    </tr>
+    <tr>
+      <td>KAT-59 Second use of proof</td>
+      <td>KAT-01 allowed in <tt>enforce</tt> and proof marked <tt>seen</tt>; a second call presents the same proof with fresh replay state <tt>seen</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>proof_replayed</tt></td>
+      <td><tt>null</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-77 Unknown check-and-reserve result</td>
+      <td>KAT-01 reaches step 10 in <tt>enforce</tt>; the check-and-reserve result is unknown, or a store failure whose creation or release cannot be confirmed.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>velocity_reservation_failed</tt></td>
+      <td><tt>committed</tt>; no dispatch (steps 1-9 pass, step 10 fails, step 11 <tt>not_run</tt>)</td>
+    </tr>
+    <tr>
+      <td>KAT-79 No-limit allow</td>
+      <td>Set view <tt>limits</tt> to <tt>[]</tt> and snapshot <tt>velocity.windows</tt> to <tt>[]</tt>; in <tt>enforce</tt> dispatch is confirmed; step 10 performs no store operation.</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td><tt>null</tt></td>
+    </tr>
+  </tbody>
+</table>
+<t>Vectors failing step 2 (<tt>authorization_view_invalid</tt>) have no accepted view and their receipt <tt>view_sha256</tt> is <tt>null</tt>; no view digest applies. Vectors failing step 1 have all four <tt>call_binding</tt> members <tt>null</tt>. When step 5 was reached and the provider snapshot text parsed, <tt>state</tt> includes that parsed provider snapshot even if step 5 later denies; <tt>state</tt> is <tt>null</tt> when the provider supplied no snapshot text, the provider snapshot was unparsable, or step 5 was not reached; a caller snapshot is never copied into <tt>state</tt>. When step 4 was reached and the contract text parsed with a <tt>contract_id</tt>, <tt>contract_id</tt> is included even if step 4 denies. Only a missing or unparsable provider snapshot/contract, or an earlier unreached step, yields <tt>null</tt>.</t>
+<t>KAT-57 produces two receipts: the first decision records its expired reservation as <tt>committed</tt>, while the re-run fixes a fresh evaluation time and fetches fresh live state whose proof status is now <tt>seen</tt>; step 8 denies <tt>proof_replayed</tt> and the second receipt records <tt>reservation: null</tt>. If the refreshed snapshot were older than <tt>max_age</tt>, the re-run would deny earlier with <tt>live_state_stale</tt>; the vector uses current timestamps so the expected reason is the replay denial. A non-conforming configuration, an invalid evaluation time, or an invalid disposition produces no gate decision and no conforming receipt, and therefore has no test vector.</t>
+</section>
+<section anchor="sec-14-5">
+  <name>Additional denial vectors</name>
+<table anchor="tbl-6">
+  <name>Additional denial vectors table 6</name>
+  <thead><tr>
+    <th>Test</th>
+    <th>Change or condition</th>
+    <th>Expected decision</th>
+    <th>Expected reason</th>
+    <th>Receipt/reservation assertion</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-60 Grace_until on non-grace key</td>
+      <td>Add <tt>grace_until</tt>: <tt>2026-12-18T00:00:00Z</tt> to the active key entry.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+      <td><tt>state</tt> includes parsed snapshot.</td>
+    </tr>
+    <tr>
+      <td>KAT-61 Missing call_digest</td>
+      <td>Omit view <tt>call_digest</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+      <td><tt>view_sha256</tt> <tt>null</tt>.</td>
+    </tr>
+    <tr>
+      <td>KAT-62 Negative velocity balance</td>
+      <td>Set snapshot spend window <tt>committed</tt> to <tt>-1</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+      <td><tt>state</tt> includes parsed snapshot.</td>
+    </tr>
+    <tr>
+      <td>KAT-63 Inverted range</td>
+      <td>Set view amount <tt>range</tt> <tt>min</tt> to <tt>100</tt> and <tt>max</tt> to <tt>0</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+      <td><tt>view_sha256</tt> <tt>null</tt>.</td>
+    </tr>
+    <tr>
+      <td>KAT-64 Prohibited contract path</td>
+      <td>Append <tt>arguments.__proto__</tt> to contract <tt>allowed_paths</tt> and a <tt>string</tt> extractor for it.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>contract_invalid</tt></td>
+      <td><tt>contract_id</tt> included from parsed contract.</td>
+    </tr>
+    <tr>
+      <td>KAT-65 Replay consume failure</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; proof store cannot complete the atomic <tt>unseen</tt> to <tt>seen</tt> mark; release confirmed.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>replay_consume_failed</tt></td>
+      <td>Reservation <tt>released</tt>.</td>
+    </tr>
+    <tr>
+      <td>KAT-66 Fractional call balance</td>
+      <td>Set snapshot call window <tt>call-60.committed</tt> to <tt>2.5</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_invalid</tt></td>
+      <td><tt>state</tt> includes parsed snapshot.</td>
+    </tr>
+    <tr>
+      <td>KAT-67 Spend amount extractor type</td>
+      <td>Set contract <tt>amount</tt> extractor <tt>type</tt> to <tt>string</tt>, and set call <tt>amount</tt> to <tt>"50"</tt> (call/view digests as KAT-33).</td>
+      <td><tt>deny</tt></td>
+      <td><tt>argument_type_mismatch</tt></td>
+      <td><tt>contract_id</tt> included from parsed contract.</td>
+    </tr>
+    <tr>
+      <td>KAT-68 Atomic mark finds proof already consumed</td>
+      <td>KAT-01 passes in <tt>enforce</tt> with snapshot replay status <tt>unseen</tt>, but the atomic <tt>unseen</tt> to <tt>seen</tt> mark finds the proof already consumed; release confirmed.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>proof_replayed</tt></td>
+      <td>Reservation <tt>released</tt> (steps 1-10 pass, step 11 fails).</td>
+    </tr>
+    <tr>
+      <td>KAT-69 Negative call limit</td>
+      <td>Set view call limit <tt>call-60.limit</tt> to <tt>-1</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+      <td><tt>view_sha256</tt> <tt>null</tt> (step 2 fails).</td>
+    </tr>
+    <tr>
+      <td>KAT-70 Atomic reserve finds limit exhausted</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; snapshot has capacity, but the atomic check-and-reserve finds <tt>call-60</tt> exhausted.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_rate_exceeded</tt></td>
+      <td>Reservation <tt>null</tt> (steps 1-9 pass, step 10 fails, step 11 <tt>not_run</tt>).</td>
+    </tr>
+    <tr>
+      <td>KAT-71 Absent provider snapshot, caller snapshot</td>
+      <td>Omit the provider snapshot and submit a caller snapshot.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>live_state_missing</tt></td>
+      <td><tt>state</tt> <tt>null</tt> (step 5 fails; caller snapshot not copied).</td>
+    </tr>
+    <tr>
+      <td>KAT-72 Spend amount extractor isolation</td>
+      <td>Set contract <tt>amount</tt> extractor <tt>type</tt> to <tt>string</tt>, set call <tt>amount</tt> to <tt>"50"</tt>, and remove the view amount <tt>range</tt> constraint (view <tt>call_digest</tt> updated to the mutated call digest).</td>
+      <td><tt>deny</tt></td>
+      <td><tt>argument_type_mismatch</tt></td>
+      <td><tt>contract_id</tt> included; step 9.4 fails.</td>
+    </tr>
+    <tr>
+      <td>KAT-73 Zero call limit</td>
+      <td>Set view <tt>call-60.limit</tt> to <tt>0</tt> and snapshot <tt>call-60</tt> <tt>committed</tt> and <tt>reserved</tt> to <tt>0</tt> (spend window remains within its limit).</td>
+      <td><tt>deny</tt></td>
+      <td><tt>call_rate_exceeded</tt></td>
+      <td>Reservation <tt>null</tt>; step 10 fails.</td>
+    </tr>
+    <tr>
+      <td>KAT-74 Negative spend limit</td>
+      <td>Set view spend limit <tt>spend-300.limit</tt> to <tt>-1</tt>.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>authorization_view_invalid</tt></td>
+      <td><tt>view_sha256</tt> <tt>null</tt> (step 2 fails).</td>
+    </tr>
+    <tr>
+      <td>KAT-75 Unknown proof-mark outcome</td>
+      <td>KAT-01 passes in <tt>enforce</tt>; the atomic <tt>unseen</tt> to <tt>seen</tt> mark outcome is unknown (for example a timeout); release confirmed.</td>
+      <td><tt>deny</tt></td>
+      <td><tt>replay_consume_failed</tt></td>
+      <td>Reservation <tt>released</tt>; no dispatch; step 11 fails.</td>
+    </tr>
+    <tr>
+      <td>KAT-76 Caller snapshot beside present provider snapshot</td>
+      <td>Submit a caller snapshot that differs from the provider snapshot (for example different balances and replay status).</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td>Decision uses the provider snapshot; <tt>state</tt> is the parsed provider snapshot; in <tt>enforce</tt> dispatch is confirmed, so reservation is <tt>committed</tt> as in KAT-54.</td>
+    </tr>
+    <tr>
+      <td>KAT-78 Caller view beside valid provider view</td>
+      <td>Submit a valid provider view and a caller view that differs from it (for example a different caller or audience).</td>
+      <td><tt>allow</tt></td>
+      <td><tt>allowed</tt></td>
+      <td><tt>view_sha256</tt> is the provider view digest; caller view is not used; in <tt>enforce</tt> dispatch is confirmed, so reservation is <tt>committed</tt> as in KAT-54.</td>
+    </tr>
+  </tbody>
+</table>
+<t>Each of KAT-55, KAT-65, KAT-68, and KAT-75 confirms that release succeeded, so the reservation state is <tt>released</tt>. If release were not confirmed, the receipt would record <tt>committed</tt>.</t>
+<t>For step 2 denial vectors (KAT-61, KAT-63, KAT-69, KAT-74), the receipt <tt>view_sha256</tt> is <tt>null</tt>; no view digest is published for the rejected view. The published digests below are for accepted mutated views and are the receipt <tt>view_sha256</tt>:</t>
+<table anchor="tbl-7">
+  <name>Additional denial vectors table 7</name>
+  <thead><tr>
+    <th>Vector</th>
+    <th>Mutated call digest</th>
+    <th>Mutated view digest</th>
+  </tr></thead>
+  <tbody>
+    <tr>
+      <td>KAT-72</td>
+      <td><tt>3c211e878d3b985243dd898449d7dfd32af6fcd236987f5227e31c24cab4c13d</tt></td>
+      <td><tt>63f37f7cf8848ef5d92cdf6de5aa2386222e3bd9427030b8fdb58a589cd31a51</tt></td>
+    </tr>
+    <tr>
+      <td>KAT-73</td>
+      <td>unchanged <tt>f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201</tt></td>
+      <td><tt>b5f6cc454a98f8e2be344b05984eedbf18f8768c3ba898f1c7788f7ae077a955</tt></td>
+    </tr>
+  </tbody>
+</table>
+</section>
+</section>
+<section anchor="sec-15">
+  <name>Security Considerations</name>
+<t><strong>Trusted providers.</strong> The guarantee depends on the view and state coming from configured providers inside the trust boundary after artifact, proof, skew, and delegation-chain checks (Sections 3 and 6). Caller-supplied views and state are ignored; an absent provider view denies <tt>authorization_view_invalid</tt>, and an absent provider snapshot denies <tt>live_state_missing</tt>.</t>
+<t><strong>Freshness and revocation.</strong> Distinct reason codes distinguish stale state from fresh revocation, so a stale cache cannot present revoked authority as valid or a fresh revocation as a stale failure. Freshness rules are normative in Sections 8 and 10 (step 5).</t>
+<t><strong>Replay and re-execution.</strong> The gate does not parse proofs. Replay state is live state for side-effect tools, and the proof mark is not reverted after consumption; replay rules are in Sections 8, 10, and 11. Prior allows and receipts are evidence, never bearer credentials.</t>
+<t><strong>Closed argument surface.</strong> Ignoring unnamed arguments lets a tool act on a destination, currency, or second amount no constraint mentioned. Surface and extraction rules are in Sections 4.3 and 7.</t>
+<t><strong>TOCTOU.</strong> The call digest binds arguments; freshness bounds state; the reservation binds capacity; and an expired reservation forces re-evaluation. The executor binding is in <xref target="sec-5" sectionFormat="of" format="default"/>; reservation lifetime is in <xref target="sec-11" sectionFormat="of" format="default"/>.</t>
+<t><strong>Audit-only and receipts.</strong> A failed check in <tt>audit_only</tt> stays <tt>decision: deny</tt>; receipt contents and null rules are in <xref target="sec-12" sectionFormat="of" format="default"/>. Receipt signature verification is deferred, so an unprotected receipt cannot prove authenticity.</t>
+<t><strong>Unknown and partial inputs.</strong> Unknown schema members, extractor types, constraint types, breaker scopes, reason codes, or numbers deny. A gate that skips an unknown restriction has removed a restriction it did not understand.</t>
+<t><strong>Out of scope protection.</strong> A compromised gate, malicious provider, caller ignoring <tt>deny</tt>, tool bypassing the gate, or forged receipt is not protected.</t>
+</section>
+<section anchor="sec-16">
+  <name>Privacy Considerations</name>
+<t>Receipts carry digests, identifiers, timestamps, contract identifiers, and live-state metadata, not raw arguments, prompts, tokens, or secrets. Low-entropy arguments can be recovered by guessing a digest. Snapshot, replay, and breaker metadata can reveal key structure and incidents. Limit access to parties with a need to audit.</t>
+</section>
+<section anchor="sec-17">
+  <name>IANA Considerations</name>
+<t>This document requests no IANA actions. Reason codes are a private stable table. No media type, header field, well-known URI, or registry is required.</t>
+</section>
+<section anchor="sec-18">
+  <name>Related Work</name>
+<t>This document consumes rather than replaces OAuth 2.0 <xref target="RFC6749"/>, Rich Authorization Requests <xref target="RFC9396"/>, SD-JWT <xref target="RFC9901"/>, DPoP <xref target="RFC9449"/>, HTTP Message Signatures <xref target="RFC9421"/>, Digest Fields <xref target="RFC9530"/>, JWT <xref target="RFC7519"/>, JCS <xref target="RFC8785"/>, and MCP Authorization <xref target="MCP-Authorization"/>. Those mechanisms issue, carry, or prove authority; this document decides one call against live state.</t>
+<t>Attenuating Authorization Tokens <xref target="AAT"/> define an enforcement point that verifies a chain and an invocation and permits or denies execution, and leave token revocation to deployments in their Section 9.8. Mission-bound authorization <xref target="I-D.mcguinness-oauth-mission"/> re-checks mission state at presentation. Agent delegation receipts <xref target="I-D.nelson-agent-delegation-receipts"/> carry revocation-chain checks. Local tool-call proof <xref target="I-D.lee-wimse-local-tool-call-proof"/> binds a proof to one invocation. The WIMSE AI Identity Management System <xref target="I-D.ietf-wimse-aims"/> defines agent identity, mission, and audit patterns; this document leaves credential issuance and identity lifecycle upstream.</t>
+<t>The delta claimed here is narrower: a trusted canonical view boundary; named freshness bounds for key, revocation, breaker, replay, and velocity state; circuit breakers; proof replay as live state; and reserve/commit/release velocity expressed as one ordered fail-closed decision with stable reason codes and conformance vectors. AAT top-level argument names map to <tt>arguments.&lt;name&gt;</tt>; AAT closed-world evaluation is not imported as a second rule.</t>
+<t>Relative to <tt>draft-chambers-cxp-profile-01</tt> <xref target="I-D.chambers-cxp-profile"/>, this document retains fail-closed extraction, server-side tool contracts, caller headers as hints only, and exact naming of hashed bytes, without the algorithm matrix, hybrid-signature policy, Merkle ledger, witness quorum, header registry, break-glass procedure, archival mode, or IANA registries.</t>
+</section>
+<section anchor="sec-19">
+  <name>Future Work</name>
+<t>Deferred: receipt signature interoperability; whole-document canonical gate boundary input; multi-view intersection and contract limits; a larger constraint language; mandatory signature algorithms; transparency logs and witness protocols; transport bindings and header fields; monetary epsilon and calendar constraints; release tickets; public reason-code registries.</t>
+</section>
+</middle>
+<back>
+<references>
+  <name>References</name>
+  <references>
+    <name>Normative References</name>
+    <reference anchor="RFC2119" target="https://www.rfc-editor.org/info/rfc2119">
+    <front>
+      <title>Key words for use in RFCs to Indicate Requirement Levels</title>
+      <author fullname="S. Bradner" initials="S." surname="Bradner"/>
+      <date month="March" year="1997"/>
+    </front>
+    <seriesInfo name="BCP" value="14"/>
+    <seriesInfo name="RFC" value="2119"/>
+    <seriesInfo name="DOI" value="10.17487/RFC2119"/>
+  </reference>
+    <reference anchor="RFC8174" target="https://www.rfc-editor.org/info/rfc8174">
+    <front>
+      <title>Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words</title>
+      <author fullname="B. Leiba" initials="B." surname="Leiba"/>
+      <date month="May" year="2017"/>
+    </front>
+    <seriesInfo name="BCP" value="14"/>
+    <seriesInfo name="RFC" value="8174"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8174"/>
+  </reference>
+    <reference anchor="RFC3339" target="https://www.rfc-editor.org/info/rfc3339">
+    <front>
+      <title>Date and Time on the Internet: Timestamps</title>
+      <author fullname="G. Klyne" initials="G." surname="Klyne"/>
+      <author fullname="C. Newman" initials="C." surname="Newman"/>
+      <date month="July" year="2002"/>
+    </front>
+    <seriesInfo name="RFC" value="3339"/>
+    <seriesInfo name="DOI" value="10.17487/RFC3339"/>
+  </reference>
+    <reference anchor="RFC6234" target="https://www.rfc-editor.org/info/rfc6234">
+    <front>
+      <title>US Secure Hash Algorithms (SHA and SHA-based HMAC and HKDF)</title>
+      <author fullname="D. Eastlake 3rd" initials="D." surname="Eastlake 3rd"/>
+      <author fullname="T. Hansen" initials="T." surname="Hansen"/>
+      <date month="May" year="2011"/>
+    </front>
+    <seriesInfo name="RFC" value="6234"/>
+    <seriesInfo name="DOI" value="10.17487/RFC6234"/>
+  </reference>
+    <reference anchor="RFC7493" target="https://www.rfc-editor.org/info/rfc7493">
+    <front>
+      <title>The I-JSON Message Format</title>
+      <author fullname="T. Bray" initials="T." surname="Bray" role="editor"/>
+      <date month="March" year="2015"/>
+    </front>
+    <seriesInfo name="RFC" value="7493"/>
+    <seriesInfo name="DOI" value="10.17487/RFC7493"/>
+  </reference>
+    <reference anchor="RFC8259" target="https://www.rfc-editor.org/info/rfc8259">
+    <front>
+      <title>The JavaScript Object Notation (JSON) Data Interchange Format</title>
+      <author fullname="T. Bray" initials="T." surname="Bray" role="editor"/>
+      <date month="December" year="2017"/>
+    </front>
+    <seriesInfo name="STD" value="90"/>
+    <seriesInfo name="RFC" value="8259"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8259"/>
+  </reference>
+    <reference anchor="RFC8785" target="https://www.rfc-editor.org/info/rfc8785">
+    <front>
+      <title>JSON Canonicalization Scheme (JCS)</title>
+      <author fullname="A. Rundgren" initials="A." surname="Rundgren"/>
+      <author fullname="B. Jordan" initials="B." surname="Jordan"/>
+      <author fullname="S. Erdtman" initials="S." surname="Erdtman"/>
+      <date month="June" year="2020"/>
+    </front>
+    <seriesInfo name="RFC" value="8785"/>
+    <seriesInfo name="DOI" value="10.17487/RFC8785"/>
+  </reference>
+  </references>
+  <references>
+    <name>Informative References</name>
+    <reference anchor="RFC6749" target="https://www.rfc-editor.org/info/rfc6749">
+    <front>
+      <title>The OAuth 2.0 Authorization Framework</title>
+      <author fullname="D. Hardt" initials="D." surname="Hardt" role="editor"/>
+      <date month="October" year="2012"/>
+    </front>
+    <seriesInfo name="RFC" value="6749"/>
+    <seriesInfo name="DOI" value="10.17487/RFC6749"/>
+  </reference>
+    <reference anchor="RFC7519" target="https://www.rfc-editor.org/info/rfc7519">
+    <front>
+      <title>JSON Web Token (JWT)</title>
+      <author fullname="M. Jones" initials="M." surname="Jones"/>
+      <author fullname="J. Bradley" initials="J." surname="Bradley"/>
+      <author fullname="N. Sakimura" initials="N." surname="Sakimura"/>
+      <date month="May" year="2015"/>
+    </front>
+    <seriesInfo name="RFC" value="7519"/>
+    <seriesInfo name="DOI" value="10.17487/RFC7519"/>
+  </reference>
+    <reference anchor="RFC9396" target="https://www.rfc-editor.org/info/rfc9396">
+    <front>
+      <title>OAuth 2.0 Rich Authorization Requests</title>
+      <author fullname="T. Lodderstedt" initials="T." surname="Lodderstedt"/>
+      <author fullname="J. Richer" initials="J." surname="Richer"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <date month="May" year="2023"/>
+    </front>
+    <seriesInfo name="RFC" value="9396"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9396"/>
+  </reference>
+    <reference anchor="RFC9421" target="https://www.rfc-editor.org/info/rfc9421">
+    <front>
+      <title>HTTP Message Signatures</title>
+      <author fullname="J. Richer" initials="J." surname="Richer" role="editor"/>
+      <author fullname="J. Y. Lee" initials="J. Y." surname="Lee"/>
+      <date month="February" year="2024"/>
+    </front>
+    <seriesInfo name="RFC" value="9421"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9421"/>
+  </reference>
+    <reference anchor="RFC9449" target="https://www.rfc-editor.org/info/rfc9449">
+    <front>
+      <title>OAuth 2.0 Demonstrating Proof of Possession (DPoP)</title>
+      <author fullname="D. Fett" initials="D." surname="Fett"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <author fullname="J. Bradley" initials="J." surname="Bradley"/>
+      <date month="September" year="2023"/>
+    </front>
+    <seriesInfo name="RFC" value="9449"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9449"/>
+  </reference>
+    <reference anchor="RFC9530" target="https://www.rfc-editor.org/info/rfc9530">
+    <front>
+      <title>Digest Fields</title>
+      <author fullname="R. Polli" initials="R." surname="Polli"/>
+      <author fullname="L. Pardue" initials="L." surname="Pardue"/>
+      <date month="February" year="2024"/>
+    </front>
+    <seriesInfo name="RFC" value="9530"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9530"/>
+  </reference>
+    <reference anchor="RFC9901" target="https://www.rfc-editor.org/info/rfc9901">
+    <front>
+      <title>Selective Disclosure for JSON Web Tokens</title>
+      <author fullname="D. Fett" initials="D." surname="Fett"/>
+      <author fullname="K. Yasuda" initials="K." surname="Yasuda"/>
+      <author fullname="B. Campbell" initials="B." surname="Campbell"/>
+      <date month="November" year="2025"/>
+    </front>
+    <seriesInfo name="RFC" value="9901"/>
+    <seriesInfo name="DOI" value="10.17487/RFC9901"/>
+  </reference>
+    <reference anchor="AAT" target="https://datatracker.ietf.org/doc/html/draft-niyikiza-oauth-attenuating-agent-tokens-02">
+    <front>
+      <title>Attenuating Authorization Tokens for Agentic Delegation Chains</title>
+      <author fullname="N. A. Niyikiza" initials="N. A." surname="Niyikiza">
+        <organization>Tenuo</organization>
+      </author>
+      <date month="October" day="26" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-niyikiza-oauth-attenuating-agent-tokens-02"/>
+  </reference>
+    <reference anchor="I-D.mcguinness-oauth-mission" target="https://datatracker.ietf.org/doc/html/draft-mcguinness-oauth-mission-02">
+    <front>
+      <title>Mission-Bound Authorization for OAuth 2.0</title>
+      <author fullname="Karl McGuinness" initials="K." surname="McGuinness">
+        <organization>Independent</organization>
+      </author>
+      <date month="November" day="2" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-mcguinness-oauth-mission-02"/>
+  </reference>
+    <reference anchor="I-D.lee-wimse-local-tool-call-proof" target="https://datatracker.ietf.org/doc/html/draft-lee-wimse-local-tool-call-proof-02">
+    <front>
+      <title>Per-Call Proof for Local Tool Invocation by AI Agents</title>
+      <author fullname="Jaebin Lee" initials="J." surname="Lee">
+        <organization>SSenStone Inc.</organization>
+      </author>
+      <author fullname="Chang-Hun Yoo" initials="C." surname="Yoo">
+        <organization>SSenStone Inc.</organization>
+      </author>
+      <author fullname="MinGyu Kim" initials="M." surname="Kim">
+        <organization>SSenStone Inc.</organization>
+      </author>
+      <author fullname="WooYong Seo" initials="W." surname="Seo">
+        <organization>SSenStone Inc.</organization>
+      </author>
+      <date month="December" day="15" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-lee-wimse-local-tool-call-proof-02"/>
+  </reference>
+    <reference anchor="I-D.nelson-agent-delegation-receipts" target="https://datatracker.ietf.org/doc/html/draft-nelson-agent-delegation-receipts-15">
+    <front>
+      <title>Agent Delegation Receipts</title>
+      <author fullname="Ryan Nelson" initials="R." surname="Nelson">
+        <organization>Authproof</organization>
+      </author>
+      <date month="October" day="21" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-nelson-agent-delegation-receipts-15"/>
+  </reference>
+    <reference anchor="I-D.ietf-wimse-aims" target="https://datatracker.ietf.org/doc/html/draft-ietf-wimse-aims-01">
+    <front>
+      <title>AI Identity Management System</title>
+      <author fullname="Pieter Kasselman" initials="P." surname="Kasselman">
+        <organization>Defakto Security</organization>
+      </author>
+      <author fullname="Jeff Lombardo" initials="J." surname="Lombardo">
+        <organization>AWS</organization>
+      </author>
+      <author fullname="Yaroslav Rosomakho" initials="Y." surname="Rosomakho">
+        <organization>Zscaler</organization>
+      </author>
+      <author fullname="Brian Campbell" initials="B." surname="Campbell">
+        <organization>Ping Identity</organization>
+      </author>
+      <author fullname="Nick Steele" initials="N." surname="Steele">
+        <organization>OpenAI</organization>
+      </author>
+      <author fullname="Aaron Parecki" initials="A." surname="Parecki">
+        <organization>Okta</organization>
+      </author>
+      <date month="November" day="2" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-ietf-wimse-aims-01"/>
+  </reference>
+    <reference anchor="MCP-Authorization" target="https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization">
+    <front>
+      <title>Authorization</title>
+      <author>
+        <organization>Model Context Protocol</organization>
+      </author>
+      <date month="November" year="2025"/>
+    </front>
+  </reference>
+    <reference anchor="I-D.chambers-cxp-profile">
+    <front>
+      <title>CXP-001: Cryptographic eXecution Profile - Execution Mandates, Trust State &amp; Receipts</title>
+      <author fullname="Sean Chambers" initials="S." surname="Chambers" role="editor">
+        <organization>Phantom Ventures LLC</organization>
+      </author>
+      <date month="December" day="15" year="2026"/>
+    </front>
+    <seriesInfo name="Internet-Draft" value="draft-chambers-cxp-profile-01"/>
+  </reference>
+  </references>
+</references>
+</back>
+</rfc>

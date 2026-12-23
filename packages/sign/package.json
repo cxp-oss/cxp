@@ -1,0 +1,56 @@
+{
+  "name": "@cxp-js/sign",
+  "version": "0.3.0",
+  "description": "CXP (Cryptographic eXecution Profile) hybrid dual-signing reference SDK (ECDSA-P256 + NIST FIPS 204 ML-DSA-65 / Cat 5 ML-DSA-87) for cryptographic execution mandates, AI-agent delegation chains, and tamper-evident receipts, with no third-party runtime dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/sign"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./ml-dsa-65": {
+      "types": "./dist/src/ml-dsa-65.d.ts",
+      "import": "./dist/src/ml-dsa-65.js",
+      "default": "./dist/src/ml-dsa-65.js"
+    },
+    "./ml-dsa-87": {
+      "types": "./dist/src/ml-dsa-87.d.ts",
+      "import": "./dist/src/ml-dsa-87.js",
+      "default": "./dist/src/ml-dsa-87.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/sign.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "ml-dsa-65",
+    "fips-204",
+    "ecdsa-p256",
+    "post-quantum",
+    "hybrid-signature",
+    "webhooks",
+    "rfc8785"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {}
+}

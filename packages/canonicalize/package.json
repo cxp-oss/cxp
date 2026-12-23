@@ -1,0 +1,44 @@
+{
+  "name": "@cxp-js/canonicalize",
+  "version": "0.3.0",
+  "description": "RFC 8785 (JSON Canonicalization Scheme) reference implementation for CXP (Cryptographic eXecution Profile), with no third-party runtime dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/canonicalize"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/kat.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "rfc8785",
+    "jcs",
+    "canonical-json",
+    "cryptography",
+    "webhooks"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {}
+}

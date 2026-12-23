@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cxp-py"
+version = "0.3.0"
+description = "CXP (Cryptographic eXecution Profile) authorization gate, Merkle ledger, offline verifier, distributed stores, and adapters for Python AI agents (LangGraph, FastMCP, CrewAI, MCP)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=51.0.1",
+]
+
+[project.scripts]
+cxp-gate-py = "cxp_gate.__main__:main"
+cxp-verify = "cxp_gate.__main__:verify_main"
+
+[project.urls]
+Homepage = "https://cxp.dev"
+Repository = "https://github.com/cxp-oss/cxp"
+Documentation = "https://cxp.dev/docs"
+
+[tool.setuptools]
+license-files = ["LICENSE"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cxp_gate*"]

@@ -1,0 +1,393 @@
+# Publish @cxp-js/* to npm and cxp-py to PyPI on a version tag.
+#
+# This is the only CI in this repository, and it does one thing: release.
+# It exists because npm provenance and PyPI trusted publishing both require a
+# public OIDC identity, which no local runner can provide. It holds no
+# long-lived credential beyond the narrow npm publish token and the repo-scoped
+# artifact metadata token, and it runs no tests other than the release gate
+# that already exists locally.
+#
+# Release procedure:
+#   1. Bump `version` in all eight packages/*/package.json files, pin every
+#      `@cxp-js/*` dependency to that same version, and bump cxp-py.
+#   2. Commit, then tag a NEW version: git tag v0.3.0 && git push origin v0.3.0
+#      Never move or force-push a published tag; supersede with a new version.
+#
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      backfill_version:
+        description: "Existing version to link in artifact metadata (no publish)"
+        required: false
+      ghpkg_version:
+        description: "Existing version to publish as @cxp-oss/* mirrors to GitHub Packages (no npm/PyPI publish)"
+        required: false
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Release gate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || inputs.ghpkg_version != ''
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        if: github.event_name == 'push'
+        run: |
+          npm ci
+          # publish-check.sh builds the wheel (setuptools, wheel) and installs it
+          # into a venv and imports it (cryptography).
+          python3 -m pip install --quiet --disable-pip-version-check setuptools wheel 'cryptography>=51.0.1' \
+            || python3 -m pip install --quiet --break-system-packages setuptools wheel 'cryptography>=51.0.1'
+
+      - name: Refuse a tag or requested version that does not match every package version and dependency pin
+        env:
+          REQUESTED_VERSION: ${{ inputs.ghpkg_version }}
+        run: |
+          node -e '
+            const raw = process.env.GITHUB_EVENT_NAME === "push" ? process.env.GITHUB_REF_NAME : process.env.REQUESTED_VERSION;
+            const tag = String(raw ?? "").replace(/^v/, "");
+            if (!tag) {
+              console.error("No release version to verify");
+              process.exit(1);
+            }
+            const fs = require("fs");
+            const names = ["canonicalize", "sign", "merkle", "gate", "gate-store", "verify", "adapters", "cli"];
+            const bad = [];
+            for (const p of names) {
+              const pkg = JSON.parse(fs.readFileSync(`packages/${p}/package.json`, "utf8"));
+              if (pkg.version !== tag) bad.push(`${p}: version ${pkg.version} != ${tag}`);
+              for (const [dep, range] of Object.entries(pkg.dependencies ?? {})) {
+                if (!dep.startsWith("@cxp-js/")) {
+                  bad.push(`${p}: third-party runtime dependency ${dep}`);
+                } else if (range !== tag) {
+                  bad.push(`${p}: ${dep} pin ${range} != ${tag}`);
+                }
+              }
+            }
+            if (bad.length) {
+              console.error("Tag/version mismatch:\n" + bad.join("\n"));
+              process.exit(1);
+            }
+            console.log(`version ${tag} matches all ${names.length} packages and @cxp-js/* pins`);
+          '
+
+      - name: Release gate (install artifacts into a clean consumer)
+        if: github.event_name == 'push'
+        run: ./scripts/publish-check.sh
+
+  npm:
+    name: npm (@cxp-js/*)
+    needs: gate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      # Required for provenance attestations via OIDC.
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for pkg in canonicalize sign merkle gate gate-store verify adapters cli; do
+            if npm view "@cxp-js/${pkg}@${version}" version >/dev/null 2>&1; then
+              echo "@cxp-js/${pkg}@${version} already published; skipping"
+              continue
+            fi
+            echo "publishing @cxp-js/$pkg"
+            ( cd "packages/$pkg" && npm publish --access public --provenance )
+          done
+
+      - name: Confirm the registry serves every release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # npm accepts a publish before the packument and the tarball are
+          # readable from every edge ("being processed and may take a few
+          # minutes"), so poll the tarball itself rather than the metadata.
+          for pkg in canonicalize sign merkle gate gate-store verify adapters cli; do
+            for attempt in $(seq 1 30); do
+              url="$(npm view --prefer-online "@cxp-js/$pkg@$version" dist.tarball 2>/dev/null || true)"
+              if [ -n "$url" ] && curl -fsS -o /dev/null "$url"; then
+                echo "@cxp-js/$pkg@$version downloadable: $url"
+                break
+              fi
+              [ "$attempt" = 30 ] && { echo "@cxp-js/$pkg@$version never became downloadable"; exit 1; }
+              sleep 10
+            done
+          done
+
+      - name: Link published artifacts to GitHub artifact metadata
+        env:
+          ARTIFACT_METADATA_TOKEN: ${{ secrets.ARTIFACT_METADATA_TOKEN }}
+        run: |
+          if [ -z "${ARTIFACT_METADATA_TOKEN:-}" ]; then
+            echo "ARTIFACT_METADATA_TOKEN is not configured; skipping artifact metadata"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          for pkg in canonicalize sign merkle gate gate-store verify adapters cli; do
+            name="@cxp-js/${pkg}"
+            url="$(npm view --prefer-online "${name}@${version}" dist.tarball)"
+            digest="sha256:$(curl -fsSL "${url}" | sha256sum | awk '{print $1}')"
+            payload="$(printf '{"name":"%s","version":"%s","digest":"%s","artifact_url":"%s","registry_url":"https://registry.npmjs.org/","repository":"%s","github_repository":"%s","status":"active"}' \
+              "${name}" "${version}" "${digest}" "${url}" "${name}" "${GITHUB_REPOSITORY#*/}")"
+            echo "linking ${name}@${version} (${digest})"
+            curl -fsS -X POST \
+              -H "Authorization: Bearer ${ARTIFACT_METADATA_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              -H "Content-Type: application/json" \
+              -d "${payload}" \
+              "https://api.github.com/orgs/${GITHUB_REPOSITORY_OWNER}/artifacts/metadata/storage-record"
+            echo
+          done
+
+  pypi:
+    name: PyPI (cxp-py)
+    needs: gate
+    runs-on: ubuntu-latest
+    # PyPI trusted publishing must be configured for this repository and
+    # environment first. Set the repository variable PYPI_TRUSTED_PUBLISHING=true
+    # once it is, so an unconfigured project cannot fail an npm release.
+    if: github.event_name == 'push' && vars.PYPI_TRUSTED_PUBLISHING == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Refuse a tag that does not match cxp-py version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("packages/python/pyproject.toml","rb"))["project"]["version"])')"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "Tag/version mismatch: cxp-py $version != $tag" >&2
+            exit 1
+          fi
+          echo "tag v${tag} matches cxp-py"
+
+      - name: Skip if this version is already on PyPI
+        id: check
+        run: |
+          version="$(python3 -c 'import tomllib,sys; print(tomllib.load(open("packages/python/pyproject.toml","rb"))["project"]["version"])')"
+          echo "version=${version}"
+          if curl -fsS "https://pypi.org/pypi/cxp-py/${version}/json" >/dev/null 2>&1; then
+            echo "cxp-py ${version} is already published; nothing to do"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install build backend
+        if: steps.check.outputs.skip != 'true'
+        run: python3 -m pip install --quiet --disable-pip-version-check --upgrade pip setuptools wheel
+
+      - name: Build wheel and sdist
+        if: steps.check.outputs.skip != 'true'
+        # `python` skips the npm build: no Node.js toolchain, no tsc.
+        run: ./scripts/pack.sh python
+
+      - name: Publish with PEP 740 attestations
+        if: steps.check.outputs.skip != 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/pypi
+          attestations: true
+
+      - name: Link published artifacts to GitHub artifact metadata
+        if: steps.check.outputs.skip != 'true'
+        env:
+          ARTIFACT_METADATA_TOKEN: ${{ secrets.ARTIFACT_METADATA_TOKEN }}
+        run: |
+          if [ -z "${ARTIFACT_METADATA_TOKEN:-}" ]; then
+            echo "ARTIFACT_METADATA_TOKEN is not configured; skipping artifact metadata"
+            exit 0
+          fi
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("packages/python/pyproject.toml","rb"))["project"]["version"])')"
+          for file in dist/pypi/*; do
+            [ -f "${file}" ] || continue
+            base="$(basename "${file}")"
+            digest="sha256:$(sha256sum "${file}" | awk '{print $1}')"
+            payload="$(printf '{"name":"cxp-py","version":"%s","digest":"%s","artifact_url":"https://pypi.org/project/cxp-py/%s/","path":"%s","registry_url":"https://pypi.org/","repository":"cxp-py","github_repository":"%s","status":"active"}' \
+              "${version}" "${digest}" "${version}" "${base}" "${GITHUB_REPOSITORY#*/}")"
+            echo "linking cxp-py ${base} (${digest})"
+            curl -fsS -X POST \
+              -H "Authorization: Bearer ${ARTIFACT_METADATA_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              -H "Content-Type: application/json" \
+              -d "${payload}" \
+              "https://api.github.com/orgs/${GITHUB_REPOSITORY_OWNER}/artifacts/metadata/storage-record"
+            echo
+          done
+
+  ghpkg:
+    name: GitHub Packages mirrors (@cxp-oss/*)
+    needs: gate
+    if: github.event_name == 'push' || inputs.ghpkg_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install build dependencies
+        run: npm ci
+
+      - name: Build npm package output
+        run: ./scripts/pack.sh npm
+
+      - name: Publish @cxp-oss/* mirrors to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_VERSION: ${{ inputs.ghpkg_version }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            version="${REQUESTED_VERSION#v}"
+          fi
+          [ -n "${version}" ] || { echo "no version provided"; exit 1; }
+          tmp="$(mktemp -d)"
+          printf '@cxp-oss:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_auth%s=%s\nalways-auth=true\n' 'Token' "${NODE_AUTH_TOKEN}" >"${tmp}/.npmrc"
+          for pkg in canonicalize sign merkle gate gate-store verify adapters cli; do
+            name="@cxp-oss/${pkg}"
+            if NPM_CONFIG_USERCONFIG="${tmp}/.npmrc" npm view --prefer-online --registry=https://npm.pkg.github.com "${name}@${version}" version >/dev/null 2>&1; then
+              echo "${name}@${version} already published; skipping"
+              continue
+            fi
+            dest="${tmp}/${pkg}"
+            mkdir -p "${dest}"
+            cp -R "packages/${pkg}/dist" "${dest}/dist"
+            cp -p "packages/${pkg}/LICENSE" "${dest}/LICENSE"
+            sed 's#@cxp-js/#@cxp-oss/#g' "packages/${pkg}/README.md" > "${dest}/README.md"
+            find "${dest}/dist" -type f \( -name '*.js' -o -name '*.d.ts' \) -exec sed -i 's#@cxp-js/#@cxp-oss/#g' {} +
+            node -e '
+              const fs = require("fs");
+              const pkg = JSON.parse(fs.readFileSync(`packages/${process.argv[1]}/package.json`, "utf8"));
+              pkg.name = `@cxp-oss/${process.argv[1]}`;
+              pkg.dependencies = Object.fromEntries(
+                Object.entries(pkg.dependencies ?? {}).map(([n, r]) => [n.replace(/^@cxp-js\//, "@cxp-oss/"), r])
+              );
+              pkg.repository = {
+                type: "git",
+                url: `https://github.com/${process.env.GITHUB_REPOSITORY}.git`,
+                directory: `packages/${process.argv[1]}`,
+              };
+              pkg.publishConfig = { registry: "https://npm.pkg.github.com", access: "public" };
+              fs.writeFileSync(`${process.argv[2]}/package.json`, JSON.stringify(pkg, null, 2) + "\n");
+            ' "${pkg}" "${dest}"
+            echo "publishing ${name}@${version}"
+            ( cd "${dest}" && NPM_CONFIG_USERCONFIG="${tmp}/.npmrc" npm publish --access public )
+          done
+
+  backfill:
+    name: Link existing artifacts (metadata backfill)
+    if: github.event_name == 'workflow_dispatch' && inputs.backfill_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate requested backfill version
+        env:
+          VERSION: ${{ inputs.backfill_version }}
+        run: |
+          [[ "${VERSION#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid backfill_version: ${VERSION}" >&2; exit 1; }
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Link npm and PyPI artifacts to GitHub artifact metadata
+        env:
+          ARTIFACT_METADATA_TOKEN: ${{ secrets.ARTIFACT_METADATA_TOKEN }}
+          VERSION: ${{ inputs.backfill_version }}
+        run: |
+          if [ -z "${ARTIFACT_METADATA_TOKEN:-}" ]; then
+            echo "ARTIFACT_METADATA_TOKEN is not configured; skipping artifact metadata"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          for pkg in canonicalize sign merkle gate gate-store verify adapters cli; do
+            name="@cxp-js/${pkg}"
+            url="$(npm view --prefer-online "${name}@${version}" dist.tarball)"
+            digest="sha256:$(curl -fsSL "${url}" | sha256sum | awk '{print $1}')"
+            payload="$(printf '{"name":"%s","version":"%s","digest":"%s","artifact_url":"%s","registry_url":"https://registry.npmjs.org/","repository":"%s","github_repository":"%s","status":"active"}' \
+              "${name}" "${version}" "${digest}" "${url}" "${name}" "${GITHUB_REPOSITORY#*/}")"
+            echo "linking ${name}@${version} (${digest})"
+            response="$(curl -sS -w $'\n%{http_code}' -X POST \
+              -H "Authorization: Bearer ${ARTIFACT_METADATA_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              -H "Content-Type: application/json" \
+              -d "${payload}" \
+              "https://api.github.com/orgs/${GITHUB_REPOSITORY_OWNER}/artifacts/metadata/storage-record")"
+            code="${response##*$'\n'}"
+            body="${response%$'\n'*}"
+            echo "${body}"
+            if [ "${code}" != "200" ]; then
+              echo "storage-record API returned HTTP ${code}" >&2
+              exit 1
+            fi
+          done
+
+          pypi_json="$(curl -fsS "https://pypi.org/pypi/cxp-py/${version}/json")"
+          printf '%s' "${pypi_json}" | node -e '
+            let s = "";
+            process.stdin.on("data", (d) => s += d).on("end", () => {
+              for (const f of JSON.parse(s).urls) {
+                console.log(`${f.filename} ${f.digests.sha256}`);
+              }
+            });
+          ' | while read -r base digest_hex; do
+            digest="sha256:${digest_hex}"
+            payload="$(printf '{"name":"cxp-py","version":"%s","digest":"%s","artifact_url":"https://pypi.org/project/cxp-py/%s/","path":"%s","registry_url":"https://pypi.org/","repository":"cxp-py","github_repository":"%s","status":"active"}' \
+              "${version}" "${digest}" "${version}" "${base}" "${GITHUB_REPOSITORY#*/}")"
+            echo "linking cxp-py ${base} (${digest})"
+            curl -fsS -X POST \
+              -H "Authorization: Bearer ${ARTIFACT_METADATA_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              -H "Content-Type: application/json" \
+              -d "${payload}" \
+              "https://api.github.com/orgs/${GITHUB_REPOSITORY_OWNER}/artifacts/metadata/storage-record"
+            echo
+          done

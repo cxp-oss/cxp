@@ -1,0 +1,51 @@
+{
+  "name": "@cxp-js/cli",
+  "version": "0.3.0",
+  "description": "Zero-config CXP stdio wrapper that signs outbound MCP tool calls with CXP mandates.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-proxy": "./dist/bin/cxp-proxy.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "cli",
+    "wrapper",
+    "authorization"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.3.0",
+    "@cxp-js/gate": "0.3.0",
+    "@cxp-js/gate-store": "0.3.0",
+    "@cxp-js/sign": "0.3.0"
+  }
+}
