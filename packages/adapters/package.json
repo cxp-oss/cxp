@@ -1,0 +1,129 @@
+{
+  "name": "@cxp-js/adapters",
+  "version": "0.5.0",
+  "description": "Fail-closed, signed-permission checks for any AI-agent tool or infra call — MCP, Claude, OpenAI Agents, LangGraph, AWS, K8s, PostgreSQL, Stripe, Terraform — in five lines.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/adapters"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/src/mcp.d.ts",
+      "import": "./dist/src/mcp.js",
+      "default": "./dist/src/mcp.js"
+    },
+    "./guard": {
+      "types": "./dist/src/guard.d.ts",
+      "import": "./dist/src/guard.js",
+      "default": "./dist/src/guard.js"
+    },
+    "./claude": {
+      "types": "./dist/src/claude.d.ts",
+      "import": "./dist/src/claude.js",
+      "default": "./dist/src/claude.js"
+    },
+    "./langgraph": {
+      "types": "./dist/src/langgraph.d.ts",
+      "import": "./dist/src/langgraph.js",
+      "default": "./dist/src/langgraph.js"
+    },
+    "./handoff": {
+      "types": "./dist/src/handoff.d.ts",
+      "import": "./dist/src/handoff.js",
+      "default": "./dist/src/handoff.js"
+    },
+    "./openai-agents": {
+      "types": "./dist/src/openai-agents.d.ts",
+      "import": "./dist/src/openai-agents.js",
+      "default": "./dist/src/openai-agents.js"
+    },
+    "./vercel-ai": {
+      "types": "./dist/src/vercel-ai.d.ts",
+      "import": "./dist/src/vercel-ai.js",
+      "default": "./dist/src/vercel-ai.js"
+    },
+    "./proxy": {
+      "types": "./dist/src/proxy.d.ts",
+      "import": "./dist/src/proxy.js",
+      "default": "./dist/src/proxy.js"
+    },
+    "./k8s": {
+      "types": "./dist/src/k8s.d.ts",
+      "import": "./dist/src/k8s.js",
+      "default": "./dist/src/k8s.js"
+    },
+    "./postgres": {
+      "types": "./dist/src/postgres.d.ts",
+      "import": "./dist/src/postgres.js",
+      "default": "./dist/src/postgres.js"
+    },
+    "./stripe": {
+      "types": "./dist/src/stripe.d.ts",
+      "import": "./dist/src/stripe.js",
+      "default": "./dist/src/stripe.js"
+    },
+    "./terraform": {
+      "types": "./dist/src/terraform.d.ts",
+      "import": "./dist/src/terraform.js",
+      "default": "./dist/src/terraform.js"
+    },
+    "./aws": {
+      "types": "./dist/src/aws.d.ts",
+      "import": "./dist/src/aws.js",
+      "default": "./dist/src/aws.js"
+    }
+  },
+  "files": [
+    "dist",
+    "docs"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "claude",
+    "langgraph",
+    "openai-agents",
+    "vercel-ai",
+    "proxy",
+    "aws",
+    "k8s",
+    "kubernetes",
+    "postgres",
+    "postgresql",
+    "stripe",
+    "terraform"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.5.0",
+    "@cxp-js/gate": "0.5.0",
+    "@cxp-js/gate-store": "0.5.0",
+    "@cxp-js/merkle": "0.5.0"
+  }
+}

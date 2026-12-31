@@ -1,0 +1,33 @@
+name: Adapter Request
+description: Request a zero-dependency CXP adapter for an agent framework, MCP client, or API/infra tool
+labels: ["adapter", "enhancement"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Framework, SDK, or Infrastructure Target
+      placeholder: "e.g., PydanticAI, AutoGen, Cloudflare Workers, GitHub API, Snowflake"
+    validations:
+      required: true
+  - type: checkboxes
+    id: languages
+    attributes:
+      label: Target Runtime(s)
+      options:
+        - label: TypeScript / Node.js 22+ (@cxp-js/adapters)
+        - label: Python 3.11+ (cxp-py)
+  - type: textarea
+    id: tool_shape
+    attributes:
+      label: Tool Call Shape & High-Risk Mutations
+      description: What function/middleware hook intercepts tool calls, and what mutations need deterministic caps (spend, SQL, destructive verbs, env)?
+      placeholder: "Example: intercept before_tool_call(name, args) and enforce read-only queries or max $100 spend..."
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Would you like to help contribute or review this adapter?
+      options:
+        - label: I can test a draft PR against my real workload
+        - label: I'm interested in implementing it using the CONTRIBUTING.md adapter checklist

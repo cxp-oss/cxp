@@ -1,0 +1,39 @@
+{
+  "v": "1.0",
+  "id": "conformance-mandate-basic",
+  "description": "Deterministic execution mandate body fields for a fixed payload and options.",
+  "executor_kid": "conformance_agent",
+  "alg": "hybrid-ecdsa-p256-mldsa65",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": "conf-1",
+    "method": "tools/call",
+    "params": {
+      "name": "issue_refund",
+      "arguments": {
+        "order_id": "ord_1",
+        "amount_usd": 120,
+        "env": "staging"
+      }
+    }
+  },
+  "options": {
+    "mandate_id": "mnd_conformance_mandate",
+    "nonce": "nonce_conformance_mandate",
+    "ts": "2026-12-20T12:00:00Z",
+    "ttl_seconds": 120
+  },
+  "expected": {
+    "body": {
+      "v": "1.0",
+      "mandate_id": "mnd_conformance_mandate",
+      "executor_kid": "conformance_agent",
+      "mutation_sha256": "0e703c86863ea0b5d1a2df5a38d33689c316fabca25f9df49e2a6903923762ec",
+      "nonce": "nonce_conformance_mandate",
+      "ts": "2026-12-20T12:00:00Z",
+      "expires_at": "2026-12-20T12:02:00Z"
+    },
+    "canonical_body": "{\"executor_kid\":\"conformance_agent\",\"expires_at\":\"2026-12-20T12:02:00Z\",\"mandate_id\":\"mnd_conformance_mandate\",\"mutation_sha256\":\"0e703c86863ea0b5d1a2df5a38d33689c316fabca25f9df49e2a6903923762ec\",\"nonce\":\"nonce_conformance_mandate\",\"ts\":\"2026-12-20T12:00:00Z\",\"v\":\"1.0\"}",
+    "body_sha256": "ba0d00759cbbf357e38fecab96c30795e74cf25990ddbd7a028ac764775a3a5d"
+  }
+}

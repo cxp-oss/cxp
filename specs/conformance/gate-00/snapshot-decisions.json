@@ -1,0 +1,220 @@
+{
+  "base": "base.json",
+  "vectors": [
+    {
+      "id": "KAT-02",
+      "description": "Stale live state",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["observed_at"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["key", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["breakers", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["replay", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "as_of"], "value": "2026-12-16T23:59:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_stale", "failed_step": 5}
+    },
+    {
+      "id": "KAT-03",
+      "description": "Revoked key",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "revoked"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_revoked", "failed_step": 6}
+    },
+    {
+      "id": "KAT-04",
+      "description": "Active circuit breaker",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["breakers", "entries"], "value": [{"scope": "tool", "target": "refund", "active": true, "effective_at": "2026-12-16T23:59:00Z"}]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "circuit_breaker_active", "failed_step": 7}
+    },
+    {
+      "id": "KAT-05",
+      "description": "Spend cap exceeded",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 1, "committed"], "value": 480}
+      ],
+      "expected": {"decision": "deny", "reason_code": "spend_limit_exceeded", "failed_step": 10, "reservation_state": null}
+    },
+    {
+      "id": "KAT-07",
+      "description": "Missing revocation state",
+      "mutations": [
+        {"target": "snapshot", "op": "delete", "path": ["revocation"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_missing", "failed_step": 5}
+    },
+    {
+      "id": "KAT-11",
+      "description": "Valid grace key",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "grace"},
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "grace_until"], "value": "2026-12-17T00:01:00Z"}
+      ],
+      "expected": {"decision": "allow", "reason_code": "allowed", "all_checks_pass": true}
+    },
+    {
+      "id": "KAT-12",
+      "description": "Grace key expired",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "grace"},
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "grace_until"], "value": "2026-12-17T00:00:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_not_valid", "failed_step": 6}
+    },
+    {
+      "id": "KAT-13",
+      "description": "Grace key without end",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "grace"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_not_valid", "failed_step": 6}
+    },
+    {
+      "id": "KAT-14",
+      "description": "Key epoch mismatch",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "epoch"], "value": 4}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_epoch_mismatch", "failed_step": 6}
+    },
+    {
+      "id": "KAT-21",
+      "description": "Incomplete revocation state",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["revocation", "complete"], "value": false}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5}
+    },
+    {
+      "id": "KAT-22",
+      "description": "Incomplete breaker state",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["breakers", "complete"], "value": false}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5}
+    },
+    {
+      "id": "KAT-23",
+      "description": "Freshly revoked authorization",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["revocation", "authorization_status"], "value": "revoked"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_revoked", "failed_step": 6}
+    },
+    {
+      "id": "KAT-29",
+      "description": "Replay proof already seen",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["replay", "status"], "value": "seen"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "proof_replayed", "failed_step": 8}
+    },
+    {
+      "id": "KAT-30",
+      "description": "Missing replay state",
+      "mutations": [
+        {"target": "snapshot", "op": "delete", "path": ["replay"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_missing", "failed_step": 5}
+    },
+    {
+      "id": "KAT-31",
+      "description": "Stale revocation with good status",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-16T23:59:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_stale", "failed_step": 5}
+    },
+    {
+      "id": "KAT-35",
+      "description": "Missing spend velocity window",
+      "mutations": [
+        {"target": "snapshot", "op": "pop", "path": ["velocity", "windows"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_missing", "failed_step": 5}
+    },
+    {
+      "id": "KAT-38",
+      "description": "Precedence: key over breaker",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "revoked"},
+        {"target": "snapshot", "op": "set", "path": ["breakers", "entries"], "value": [{"scope": "tool", "target": "refund", "active": true, "effective_at": "2026-12-16T23:59:00Z"}]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_revoked", "failed_step": 6}
+    },
+    {
+      "id": "KAT-39",
+      "description": "Precedence: stale state over revoked key",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["observed_at"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["key", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["breakers", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["replay", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "revoked"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_stale", "failed_step": 5}
+    },
+    {
+      "id": "KAT-41",
+      "description": "Unknown breaker scope",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["breakers", "entries"], "value": [{"scope": "tenant", "target": "x", "active": true, "effective_at": "2026-12-16T23:59:00Z"}]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5}
+    },
+    {
+      "id": "KAT-44",
+      "description": "Unknown snapshot member",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["extra"], "value": 1}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5}
+    },
+    {
+      "id": "KAT-46",
+      "description": "Missing velocity component",
+      "mutations": [
+        {"target": "snapshot", "op": "delete", "path": ["velocity"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_missing", "failed_step": 5}
+    },
+    {
+      "id": "KAT-51",
+      "description": "Precedence at step 6: epoch mismatch before revoked status",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "epoch"], "value": 4},
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "status"], "value": "revoked"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "key_epoch_mismatch", "failed_step": 6}
+    },
+    {
+      "id": "KAT-60",
+      "description": "Grace_until on non-grace key",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["key", "entries", 0, "grace_until"], "value": "2026-12-18T00:00:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5, "state_matches_snapshot": true}
+    },
+    {
+      "id": "KAT-62",
+      "description": "Negative velocity balance",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 1, "committed"], "value": -1}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5, "state_matches_snapshot": true}
+    },
+    {
+      "id": "KAT-66",
+      "description": "Fractional call balance",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "committed"], "value": 2.5}
+      ],
+      "expected": {"decision": "deny", "reason_code": "live_state_invalid", "failed_step": 5}
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{$CXP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy stripe-gate:8789
+}

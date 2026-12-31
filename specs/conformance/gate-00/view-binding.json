@@ -1,0 +1,141 @@
+{
+  "base": "base.json",
+  "vectors": [
+    {
+      "id": "KAT-06",
+      "description": "Unknown constraint type",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["constraints", 1, "constraint_type"], "value": "regex"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "unknown_constraint_type", "failed_step": 9, "view_sha256": "a16a98c6f94251ac564826a6db83a6644a54897e54398268adc1dbef74792073"}
+    },
+    {
+      "id": "KAT-15",
+      "description": "Expired authorization",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["valid_until"], "value": "2026-12-17T00:00:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_expired", "failed_step": 3, "view_sha256": "08d9c685ff6dd57f1905c20e47b1039ac1f8c6e751ce302304b581bff5bcdf12"}
+    },
+    {
+      "id": "KAT-16",
+      "description": "Authorization not yet valid",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["valid_from"], "value": "2026-12-17T00:00:01Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_not_yet_valid", "failed_step": 3, "view_sha256": "4726875781ec05362b078ff6dfb7df4fbf41e749ea4ea45944c3a7e44bcef4ef"}
+    },
+    {
+      "id": "KAT-17",
+      "description": "Caller mismatch",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["caller"], "value": "agent:2"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_caller_mismatch", "failed_step": 3, "view_sha256": "4357580e921a4c2c655f0c2b3aec1c4db3714a7301fe22e5dafebb79ec45d551"}
+    },
+    {
+      "id": "KAT-18",
+      "description": "Audience mismatch",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["audience"], "value": "https://other.example"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_audience_mismatch", "failed_step": 3, "view_sha256": "61d693940c7aff661557bb56d48f404c8b6a0821b0180c17ed4f5ca9662ddffa"}
+    },
+    {
+      "id": "KAT-19",
+      "description": "Tool not allowed",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["tools"], "value": ["other"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "tool_not_allowed", "failed_step": 3, "view_sha256": "997d56a02aaea343dd1a4f61eb54549749ad50d70370f863f485e445e698c11f"}
+    },
+    {
+      "id": "KAT-20",
+      "description": "Call-digest mismatch",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["call_digest"], "value": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "call_binding_mismatch", "failed_step": 3, "view_sha256": "d21291316bca01334483268b5921728995ee433f21019f2a286ddb6c4cfd0627"}
+    },
+    {
+      "id": "KAT-24",
+      "description": "Caller-supplied view with absent provider view",
+      "input": {"view": null, "caller_view": {"ref": "view"}},
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-25",
+      "description": "Missing view version",
+      "mutations": [
+        {"target": "view", "op": "delete", "path": ["version"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-42",
+      "description": "Empty key_refs",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["key_refs"], "value": []}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-45",
+      "description": "Unknown view member",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["extra"], "value": 1}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-49",
+      "description": "Untrusted issuer",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["issuer"], "value": "https://untrusted.example"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_issuer_untrusted", "failed_step": 3, "view_sha256": "f3bc9cc2d0d1dda16e24928bbc69bc887070788c202111663cecf9ac5e4477ed"}
+    },
+    {
+      "id": "KAT-50",
+      "description": "Precedence at step 3: caller before expiry",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["caller"], "value": "agent:2"},
+        {"target": "view", "op": "set", "path": ["valid_until"], "value": "2026-12-17T00:00:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_caller_mismatch", "failed_step": 3, "view_sha256": "b0205c3733bd6f4edbe28d54456a23cc402bec5bcc50630e2f848ff1d281f048"}
+    },
+    {
+      "id": "KAT-61",
+      "description": "Missing call_digest",
+      "mutations": [
+        {"target": "view", "op": "delete", "path": ["call_digest"]}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-63",
+      "description": "Inverted range constraint",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["constraints", 2, "min"], "value": 100},
+        {"target": "view", "op": "set", "path": ["constraints", 2, "max"], "value": 0}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-69",
+      "description": "Negative call limit",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["limits", 0, "limit"], "value": -1}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    },
+    {
+      "id": "KAT-74",
+      "description": "Negative spend limit",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["limits", 1, "limit"], "value": -1}
+      ],
+      "expected": {"decision": "deny", "reason_code": "authorization_view_invalid", "failed_step": 2, "view_sha256": null}
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Disclosure)
+    url: https://github.com/cxp-oss/cxp/blob/main/SECURITY.md
+    about: Report cryptographic flaws, bypasses, or implementation vulnerabilities privately via security@cxp.dev.
+  - name: Protocol & IETF Spec Discussions
+    url: https://github.com/cxp-oss/cxp/discussions/categories/spec-rfc
+    about: Discuss CXP-001, draft-chambers-cxp-profile-01, or draft-chambers-agent-tool-gate-01.
+  - name: Q&A and Integration Help
+    url: https://github.com/cxp-oss/cxp/discussions/categories/q-a
+    about: Ask questions about wrapping MCP servers, custom stores, or deployment setups.

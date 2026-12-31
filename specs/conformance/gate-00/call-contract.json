@@ -1,0 +1,172 @@
+{
+  "base": "base.json",
+  "vectors": [
+    {
+      "id": "KAT-10",
+      "description": "Missing required argument",
+      "mutations": [
+        {"target": "call", "op": "delete", "path": ["arguments", "reason"]},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "missing_required_argument", "view_sha256": "3360b4d041f5be0969ecf588d9cb327a8b4194ec8248b56fcab579ecfd819132"}
+    },
+    {
+      "id": "KAT-27",
+      "description": "Unexpected argument",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "destination"], "value": "acct-2"},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "unexpected_argument", "view_sha256": "e21d57bafa9ae8c7757bc98ec9b4040945a190dc018a5f89c94518e05ebe6a14"}
+    },
+    {
+      "id": "KAT-28",
+      "description": "Spend unit mismatch",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "currency"], "value": "EUR"},
+        {"op": "sync_call_digest"},
+        {"target": "view", "op": "set", "path": ["constraints", 0, "value"], "value": "EUR"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "spend_unit_mismatch"}
+    },
+    {
+      "id": "KAT-32",
+      "description": "Constraint failed",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": 150},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "argument_constraint_failed", "view_sha256": "38f4c741db807239cac8588deee1e63c3fb4ca01523a6275f95ff4860b3bbe36"}
+    },
+    {
+      "id": "KAT-33",
+      "description": "Argument type mismatch",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": "50"},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "argument_type_mismatch", "view_sha256": "3d5d3fab06c80e31797d0ad414c91a7fcf549982264e1acb31f8e3d3a2cb5085"}
+    },
+    {
+      "id": "KAT-34",
+      "description": "Unknown extractor type",
+      "mutations": [
+        {"target": "contract", "op": "set", "path": ["extractors", 0, "type"], "value": "object"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "unknown_extractor"}
+    },
+    {
+      "id": "KAT-36",
+      "description": "Unregistered tool contract",
+      "input": {"contract": null},
+      "expected": {"decision": "deny", "reason_code": "unregistered_tool_contract"}
+    },
+    {
+      "id": "KAT-37",
+      "description": "Contract constraint set mismatch",
+      "mutations": [
+        {"target": "contract", "op": "set", "path": ["constraint_set", "version"], "value": "2"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "contract_invalid", "contract_id": "refund-v1"}
+    },
+    {
+      "id": "KAT-40",
+      "description": "Precedence: malformed call over stale state",
+      "input": {"call": "{"},
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["observed_at"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["key", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["breakers", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["replay", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "as_of"], "value": "2026-12-16T23:59:00Z"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1, "call_binding": {"tool": null, "caller": null, "audience": null, "call_digest": null}}
+    },
+    {
+      "id": "KAT-43",
+      "description": "Unknown contract member",
+      "mutations": [
+        {"target": "contract", "op": "set", "path": ["limits"], "value": []}
+      ],
+      "expected": {"decision": "deny", "reason_code": "contract_invalid"}
+    },
+    {
+      "id": "KAT-47",
+      "description": "Array argument",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": [50]},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "argument_type_mismatch", "view_sha256": "a126ac45f42faa07554dafbab9d5d87982b0372af813b2a0f046e6897ad04990"}
+    },
+    {
+      "id": "KAT-48",
+      "description": "Whitespace-only argument",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "reason"], "value": "  "},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "missing_required_argument", "view_sha256": "702d69d23df8311dd47f9811ef5e0e5928c0486c92cb74172138d97e3459a2d1"}
+    },
+    {
+      "id": "KAT-52",
+      "description": "Precedence at step 9: missing argument before range failure",
+      "mutations": [
+        {"target": "call", "op": "delete", "path": ["arguments", "reason"]},
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": 150},
+        {"op": "sync_call_digest"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "missing_required_argument", "view_sha256": "653a8a9980fb5dbc9acfdeb8fbf54685d5416ff74e3177cf4f12111d10b2bc88"}
+    },
+    {
+      "id": "KAT-53",
+      "description": "Precedence at step 10: call rate before spend",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "committed"], "value": 10},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 1, "committed"], "value": 480}
+      ],
+      "expected": {"decision": "deny", "reason_code": "call_rate_exceeded", "reservation_state": null}
+    },
+    {
+      "id": "KAT-64",
+      "description": "Prohibited contract path",
+      "mutations": [
+        {"target": "contract", "op": "push", "path": ["allowed_paths"], "value": "arguments.__proto__"},
+        {"target": "contract", "op": "push", "path": ["extractors"], "value": {"path": "arguments.__proto__", "type": "string"}}
+      ],
+      "expected": {"decision": "deny", "reason_code": "contract_invalid", "contract_id": "refund-v1"}
+    },
+    {
+      "id": "KAT-67",
+      "description": "Spend amount extractor type mismatch",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": "50"},
+        {"op": "sync_call_digest"},
+        {"target": "contract", "op": "set", "path": ["extractors", 0, "type"], "value": "string"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "argument_type_mismatch", "contract_id": "refund-v1"}
+    },
+    {
+      "id": "KAT-72",
+      "description": "Spend amount extractor isolation",
+      "mutations": [
+        {"target": "call", "op": "set", "path": ["arguments", "amount"], "value": "50"},
+        {"op": "sync_call_digest"},
+        {"target": "view", "op": "filter", "path": ["constraints"], "key": "path", "equals": "arguments.amount"},
+        {"target": "contract", "op": "set", "path": ["extractors", 0, "type"], "value": "string"}
+      ],
+      "expected": {"decision": "deny", "reason_code": "argument_type_mismatch", "contract_id": "refund-v1", "view_sha256": "63f37f7cf8848ef5d92cdf6de5aa2386222e3bd9427030b8fdb58a589cd31a51"}
+    },
+    {
+      "id": "KAT-73",
+      "description": "Zero call limit",
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["limits", 0, "limit"], "value": 0},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "committed"], "value": 0},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "reserved"], "value": 0}
+      ],
+      "expected": {"decision": "deny", "reason_code": "call_rate_exceeded", "reservation_state": null, "view_sha256": "b5f6cc454a98f8e2be344b05984eedbf18f8768c3ba898f1c7788f7ae077a955"}
+    }
+  ]
+}

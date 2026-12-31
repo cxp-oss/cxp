@@ -1,0 +1,68 @@
+{
+  "v": "1.0",
+  "id": "conformance-receipt-allow",
+  "description": "ALLOW receipt fixture: fixed grant, mandate, scope, directory epoch, and evaluation time.",
+  "now": "2026-12-20T12:00:30Z",
+  "keys": {
+    "human_kid": "conformance_human",
+    "agent_kid": "conformance_agent",
+    "gate_kid": "conformance_gate",
+    "human_alg": "ecdsa-p256",
+    "agent_alg": "hybrid-ecdsa-p256-mldsa65",
+    "gate_alg": "hybrid-ecdsa-p256-mldsa65",
+    "key_not_before": "2026-01-01T00:00:00Z",
+    "key_not_after": "2028-01-01T00:00:00Z"
+  },
+  "grant": {
+    "grant_id": "grt_conformance_allow",
+    "not_before": "2026-12-20T00:00:00Z",
+    "expires_at": "2026-12-21T00:00:00Z"
+  },
+  "mandate": {
+    "mandate_id": "mnd_conformance_allow",
+    "nonce": "nonce_conformance_allow",
+    "ts": "2026-12-20T12:00:00Z",
+    "ttl_seconds": 120
+  },
+  "scope": {
+    "allowed_tools": [
+      "issue_refund"
+    ],
+    "allowed_envs": [
+      "staging"
+    ],
+    "max_amount_usd": 500,
+    "max_window_spend_usd": 1000,
+    "max_calls_per_window": 5,
+    "window_seconds": 300,
+    "require_human_quorum": false
+  },
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": "conf-1",
+    "method": "tools/call",
+    "params": {
+      "name": "issue_refund",
+      "arguments": {
+        "order_id": "ord_1",
+        "amount_usd": 120,
+        "env": "staging"
+      }
+    }
+  },
+  "expected": {
+    "decision": "ALLOW",
+    "allowed": true,
+    "reason": "authorized_delegation",
+    "tool": "issue_refund",
+    "env": "staging",
+    "amount_usd": 120,
+    "mutation_sha256": "0e703c86863ea0b5d1a2df5a38d33689c316fabca25f9df49e2a6903923762ec",
+    "executor_kid": "conformance_agent",
+    "executor_type": "ai-agent",
+    "gate_kid": "conformance_gate",
+    "approver_kids": [
+      "conformance_human"
+    ]
+  }
+}

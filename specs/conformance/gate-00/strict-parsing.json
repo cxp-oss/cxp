@@ -1,0 +1,83 @@
+{
+  "base": "base.json",
+  "vectors": [
+    {
+      "id": "strict-bom",
+      "description": "Leading BOM in call bytes is malformed",
+      "input": {"call": "\ufeff{\"arguments\":{\"amount\":50,\"currency\":\"USD\",\"reason\":\"customer\"},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\"}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1, "call_binding": {"tool": null, "caller": null, "audience": null, "call_digest": null}}
+    },
+    {
+      "id": "strict-duplicate-key",
+      "description": "Duplicate JSON key in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{\"amount\":50,\"currency\":\"USD\",\"reason\":\"customer\"},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"tool\":\"refund\"}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-escaped-duplicate-key",
+      "description": "Escaped duplicate JSON key in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{\"amount\":50,\"currency\":\"USD\",\"reason\":\"customer\"},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"\\u0074ool\":\"refund\"}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-unsafe-integer",
+      "description": "Integer beyond safe JSON range in call bytes is malformed",
+      "input": {"call": "9007199254740993"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-trailing-space",
+      "description": "Trailing whitespace in call bytes is accepted",
+      "input": {"call": "{\"arguments\":{\"amount\":50,\"currency\":\"USD\",\"reason\":\"customer\"},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\"} "},
+      "expected": {"decision": "allow", "reason_code": "allowed"}
+    },
+    {
+      "id": "strict-nan-literal",
+      "description": "NaN literal in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"extra\":NaN}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-infinity-literal",
+      "description": "Infinity literal in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"extra\":Infinity}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-negative-infinity-literal",
+      "description": "Negative Infinity literal in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"extra\":-Infinity}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-numeric-overflow",
+      "description": "Number overflowing IEEE-754 in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\",\"extra\":1e400}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "strict-trailing-content",
+      "description": "Trailing JSON content in call bytes is malformed",
+      "input": {"call": "{\"arguments\":{},\"audience\":\"https://api.example\",\"caller\":\"agent:1\",\"tool\":\"refund\"}{\"extra\":true}"},
+      "expected": {"decision": "deny", "reason_code": "call_malformed", "failed_step": 1}
+    },
+    {
+      "id": "invalid-config",
+      "description": "Non-conforming configuration produces no decision",
+      "input": {"config": "{}"},
+      "expected": {"expect_error": true}
+    },
+    {
+      "id": "invalid-evaluation-time",
+      "description": "Invalid evaluation time produces no decision",
+      "input": {"evaluation_time": "2026-12-17T00:00:00+00:00"},
+      "expected": {"expect_error": true}
+    },
+    {
+      "id": "invalid-disposition",
+      "description": "Invalid disposition produces no decision",
+      "input": {"disposition": "nope"},
+      "expected": {"expect_error": true}
+    }
+  ]
+}

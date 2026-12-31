@@ -1,0 +1,22 @@
+{
+  "v": "1.0",
+  "id": "negative-canonical-mismatch",
+  "description": "Deliberately wrong canonical bytes and hash: both reference implementations must reject the expected value.",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": "neg-1",
+    "method": "tools/call",
+    "params": {
+      "name": "lookup_order",
+      "arguments": {
+        "z": 2,
+        "order_id": "ord_1",
+        "a": 1
+      }
+    }
+  },
+  "expected": {
+    "canonical_payload": "{\"jsonrpc\":\"2.0\",\"id\":\"neg-1\",\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"z\":2,\"order_id\":\"ord_1\",\"a\":1}}}",
+    "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

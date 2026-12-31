@@ -1,0 +1,58 @@
+{
+  "name": "@cxp-js/gate",
+  "version": "0.5.0",
+  "description": "Check every AI-agent tool call against a signed, single-use permission before it runs — and issue a tamper-evident receipt either way.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/gate"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-gate": "./dist/bin/cxp-gate.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/gate.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "ai-agent-security",
+    "cryptographic-gate",
+    "delegation",
+    "kill-switch",
+    "ml-dsa-65",
+    "rfc8785"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.5.0",
+    "@cxp-js/sign": "0.5.0"
+  }
+}

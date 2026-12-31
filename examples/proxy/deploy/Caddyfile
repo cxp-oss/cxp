@@ -1,0 +1,4 @@
+{$CXP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy proxy-gate:8787
+}

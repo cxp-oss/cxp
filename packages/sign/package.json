@@ -1,0 +1,63 @@
+{
+  "name": "@cxp-js/sign",
+  "version": "0.5.0",
+  "description": "Hybrid ECDSA P-256 + post-quantum ML-DSA signatures so a machine-key forgery requires breaking both at once — zero third-party dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/sign"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./ml-dsa-65": {
+      "types": "./dist/src/ml-dsa-65.d.ts",
+      "import": "./dist/src/ml-dsa-65.js",
+      "default": "./dist/src/ml-dsa-65.js"
+    },
+    "./ml-dsa-87": {
+      "types": "./dist/src/ml-dsa-87.d.ts",
+      "import": "./dist/src/ml-dsa-87.js",
+      "default": "./dist/src/ml-dsa-87.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/sign.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "ml-dsa",
+    "ml-dsa-65",
+    "fips-204",
+    "ecdsa-p256",
+    "hybrid-signature",
+    "webhooks",
+    "rfc8785"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {}
+}

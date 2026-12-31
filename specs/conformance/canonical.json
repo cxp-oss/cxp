@@ -1,0 +1,23 @@
+{
+  "v": "1.0",
+  "id": "conformance-canonical-basic",
+  "description": "Positive canonicalization fixture shared by TypeScript and Python conformance tests.",
+  "payload": {
+    "jsonrpc": "2.0",
+    "id": "conf-1",
+    "method": "tools/call",
+    "params": {
+      "name": "issue_refund",
+      "arguments": {
+        "order_id": "ord_1",
+        "amount_usd": 120,
+        "env": "staging"
+      }
+    }
+  },
+  "expected": {
+    "canonical_payload": "{\"id\":\"conf-1\",\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"arguments\":{\"amount_usd\":120,\"env\":\"staging\",\"order_id\":\"ord_1\"},\"name\":\"issue_refund\"}}",
+    "payload_sha256": "0e703c86863ea0b5d1a2df5a38d33689c316fabca25f9df49e2a6903923762ec",
+    "mutation_sha256": "0e703c86863ea0b5d1a2df5a38d33689c316fabca25f9df49e2a6903923762ec"
+  }
+}

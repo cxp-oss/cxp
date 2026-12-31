@@ -1,0 +1,54 @@
+{
+  "name": "@cxp-js/gate-store",
+  "version": "0.5.0",
+  "description": "Atomic distributed nonce and spend-velocity stores (Redis RESP + PostgreSQL v3) to block replays and spend loops across replicas — zero dependencies.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/gate-store"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/store.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "distributed",
+    "redis",
+    "postgres",
+    "nonce-store",
+    "velocity",
+    "atomic"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/gate": "0.5.0"
+  }
+}

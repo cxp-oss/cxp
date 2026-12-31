@@ -1,0 +1,60 @@
+{
+  "name": "@cxp-js/verify",
+  "version": "0.5.0",
+  "description": "Offline verification of execution receipts, Merkle ledgers, and webhooks against published keys — no server, no network trust required.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/verify"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-verify": "./dist/bin/cxp-verify.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/verify.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "verifier",
+    "cli",
+    "webhooks",
+    "merkle",
+    "ml-dsa-65",
+    "cxp-keys"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/canonicalize": "0.5.0",
+    "@cxp-js/gate": "0.5.0",
+    "@cxp-js/merkle": "0.5.0",
+    "@cxp-js/sign": "0.5.0"
+  }
+}

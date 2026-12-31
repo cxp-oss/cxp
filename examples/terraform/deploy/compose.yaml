@@ -1,0 +1,39 @@
+services:
+  terraform-gate:
+    build:
+      context: ../../..
+      dockerfile: examples/terraform/deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8790"
+      CXP_ENV: ${CXP_ENV:-default}
+      CXP_DESTROY_WORKSPACE: ${CXP_DESTROY_WORKSPACE:-staging}
+      CXP_MAX_CALLS_PER_WINDOW: "20"
+      CXP_WINDOW_SECONDS: "300"
+    expose:
+      - "8790"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      terraform-gate:
+        condition: service_healthy
+    environment:
+      CXP_DOMAIN: ${CXP_DOMAIN:-terraform.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

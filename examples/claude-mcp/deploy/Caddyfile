@@ -1,0 +1,4 @@
+{$CXP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy claude-mcp-gate:8787
+}

@@ -1,0 +1,220 @@
+{
+  "base": "base.json",
+  "vectors": [
+    {
+      "id": "KAT-01",
+      "description": "Common fixture allows and commits reservation",
+      "expected": {
+        "decision": "allow",
+        "reason_code": "allowed",
+        "action_taken": "forwarded",
+        "reservation_state": "committed",
+        "view_sha256": "819317124fb2550539ccaeeca5aee47dea554784e9c0b6be01e182e184293348",
+        "contract_id": "refund-v1",
+        "call_binding": {
+          "tool": "refund",
+          "caller": "agent:1",
+          "audience": "https://api.example",
+          "call_digest": "f25791efd01a3f6c6272beda0685ea182afd384fdeb208480f2f205f2525f201"
+        },
+        "state_matches_snapshot": true,
+        "all_checks_pass": true
+      }
+    },
+    {
+      "id": "KAT-08",
+      "description": "Audit-only deny forwards with null reservation",
+      "mutations": [
+        {"target": "snapshot", "op": "set", "path": ["observed_at"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["key", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["breakers", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["replay", "as_of"], "value": "2026-12-16T23:59:00Z"},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "as_of"], "value": "2026-12-16T23:59:00Z"}
+      ],
+      "input": {"disposition": "audit_only"},
+      "expected": {"decision": "deny", "reason_code": "live_state_stale", "action_taken": "forwarded", "reservation_state": null}
+    },
+    {
+      "id": "KAT-09",
+      "description": "Shorter child window exhausts parent calls",
+      "mutations": [
+        {"target": "view", "op": "push", "path": ["limits"], "value": {"id": "call-10", "kind": "calls", "limit": 2, "window_seconds": 10}},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "committed"], "value": 10},
+        {"target": "snapshot", "op": "push", "path": ["velocity", "windows"], "value": {"committed": 0, "id": "call-10", "kind": "calls", "reserved": 0}}
+      ],
+      "expected": {"decision": "deny", "reason_code": "call_rate_exceeded", "reservation_state": null, "view_sha256": "18444f5a78243d982687275e1454fa0fcf318ea8486d1d92bbe5bebc2dba65b0"}
+    },
+    {
+      "id": "KAT-26",
+      "description": "Audit-only allow forwards with null reservation",
+      "input": {"disposition": "audit_only"},
+      "expected": {"decision": "allow", "reason_code": "allowed", "action_taken": "forwarded", "reservation_state": null}
+    },
+    {
+      "id": "KAT-54",
+      "description": "Confirmed dispatch commits reservation",
+      "expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}
+    },
+    {
+      "id": "KAT-55",
+      "description": "Pre-dispatch failure releases confirmed reservation",
+      "store": {"kind": "fake"},
+      "dispatch": {"status": "pre_dispatch_failure"},
+      "expected": {"decision": "allow", "reason_code": "allowed", "action_taken": "forwarded", "dispatch": false, "reservation_state": "released"}
+    },
+    {
+      "id": "KAT-55-release-unconfirmed",
+      "description": "Unconfirmed release records committed",
+      "store": {"kind": "fake", "release_confirmed": false},
+      "dispatch": {"status": "pre_dispatch_failure"},
+      "expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}
+    },
+    {
+      "id": "KAT-56",
+      "description": "Unresolved dispatch outcomes record committed",
+      "store": {"kind": "fake"},
+      "steps": [
+        {"dispatch": {"status": "unknown"}, "expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}},
+        {"dispatch": {"status": "expired"}, "expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}}
+      ]
+    },
+    {
+      "id": "KAT-57",
+      "description": "Expired reservation re-run denies replay",
+      "store": {"kind": "in_memory"},
+      "steps": [
+        {"dispatch": {"status": "expired"}, "expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}},
+        {
+          "mutations": [
+            {"target": "snapshot", "op": "set", "path": ["observed_at"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["key", "as_of"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["revocation", "as_of"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["breakers", "as_of"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["replay", "as_of"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["velocity", "as_of"], "value": "2026-12-17T00:00:30Z"},
+            {"target": "snapshot", "op": "set", "path": ["replay", "status"], "value": "seen"},
+            {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 0, "committed"], "value": 3},
+            {"target": "snapshot", "op": "set", "path": ["velocity", "windows", 1, "committed"], "value": 200}
+          ],
+          "input": {"evaluation_time": "2026-12-17T00:00:30Z"},
+          "expected": {"decision": "deny", "reason_code": "proof_replayed", "failed_step": 8, "reservation_state": null}
+        }
+      ]
+    },
+    {
+      "id": "KAT-58",
+      "description": "Atomic reservation failure confirms none created",
+      "store": {"kind": "fake", "reserve": {"outcome": "failure", "creation": "none"}},
+      "expected": {"decision": "deny", "reason_code": "velocity_reservation_failed", "reservation_state": null, "dispatch": false}
+    },
+    {
+      "id": "KAT-59",
+      "description": "Second use of the same proof",
+      "store": {"kind": "in_memory"},
+      "steps": [
+        {"expected": {"decision": "allow", "reason_code": "allowed", "reservation_state": "committed"}},
+        {
+          "mutations": [
+            {"target": "snapshot", "op": "set", "path": ["replay", "status"], "value": "seen"}
+          ],
+          "expected": {"decision": "deny", "reason_code": "proof_replayed", "failed_step": 8, "reservation_state": null}
+        }
+      ]
+    },
+    {
+      "id": "KAT-65",
+      "description": "Replay consume failure releases reservation",
+      "store": {"kind": "fake", "mark": {"outcome": "failure"}},
+      "expected": {"decision": "deny", "reason_code": "replay_consume_failed", "reservation_state": "released", "failed_step": 11}
+    },
+    {
+      "id": "KAT-68",
+      "description": "Atomic proof mark finds proof already consumed",
+      "store": {"kind": "fake", "mark": {"outcome": "already_consumed"}},
+      "expected": {"decision": "deny", "reason_code": "proof_replayed", "reservation_state": "released", "failed_step": 11}
+    },
+    {
+      "id": "KAT-70",
+      "description": "Atomic reserve finds call limit exhausted",
+      "store": {"kind": "fake", "reserve": {"outcome": "exhausted", "limit_ids": ["call-60"]}},
+      "expected": {"decision": "deny", "reason_code": "call_rate_exceeded", "reservation_state": null, "failed_step": 10}
+    },
+    {
+      "id": "KAT-71",
+      "description": "Absent provider snapshot with caller snapshot",
+      "input": {"snapshot": null, "caller_snapshot": {"ref": "snapshot"}},
+      "expected": {"decision": "deny", "reason_code": "live_state_missing", "failed_step": 5, "state_null": true}
+    },
+    {
+      "id": "KAT-75",
+      "description": "Unknown proof-mark outcome releases reservation",
+      "store": {"kind": "fake", "mark": {"outcome": "unknown"}},
+      "expected": {"decision": "deny", "reason_code": "replay_consume_failed", "reservation_state": "released", "failed_step": 11}
+    },
+    {
+      "id": "KAT-76",
+      "description": "Caller snapshot beside present provider snapshot is ignored",
+      "input": {"caller_snapshot": "{}"},
+      "expected": {
+        "decision": "allow",
+        "reason_code": "allowed",
+        "reservation_state": "committed",
+        "state_matches_snapshot": true
+      }
+    },
+    {
+      "id": "KAT-77",
+      "description": "Unknown check-and-reserve result records committed",
+      "store": {"kind": "fake", "reserve": {"outcome": "unknown", "creation": "unknown"}},
+      "expected": {"decision": "deny", "reason_code": "velocity_reservation_failed", "reservation_state": "committed", "failed_step": 10}
+    },
+    {
+      "id": "KAT-78",
+      "description": "Caller view beside valid provider view is ignored",
+      "input": {"caller_view": "{\"caller\":\"agent:9\"}"},
+      "expected": {
+        "decision": "allow",
+        "reason_code": "allowed",
+        "reservation_state": "committed",
+        "view_sha256": "819317124fb2550539ccaeeca5aee47dea554784e9c0b6be01e182e184293348"
+      }
+    },
+    {
+      "id": "KAT-79",
+      "description": "No-limit allow performs no step 10 store operation",
+      "store": {"kind": "fake"},
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["limits"], "value": []},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows"], "value": []}
+      ],
+      "expected": {
+        "decision": "allow",
+        "reason_code": "allowed",
+        "action_taken": "forwarded",
+        "reservation_state": null,
+        "view_sha256": "3b6664e35d1cce5111c9b57022f97848d30a47000dbb65f1ce2556b81ef16a5a",
+        "store": {"reserve_calls": 0}
+      }
+    },
+    {
+      "id": "KAT-80",
+      "description": "No-limit pre-dispatch failure has same receipt facts as KAT-79",
+      "store": {"kind": "fake"},
+      "mutations": [
+        {"target": "view", "op": "set", "path": ["limits"], "value": []},
+        {"target": "snapshot", "op": "set", "path": ["velocity", "windows"], "value": []}
+      ],
+      "dispatch": {"status": "pre_dispatch_failure"},
+      "expected": {
+        "decision": "allow",
+        "reason_code": "allowed",
+        "action_taken": "forwarded",
+        "dispatch": false,
+        "reservation_state": null,
+        "view_sha256": "3b6664e35d1cce5111c9b57022f97848d30a47000dbb65f1ce2556b81ef16a5a",
+        "store": {"reserve_calls": 0, "mark_calls": 1, "released": []}
+      }
+    }
+  ]
+}

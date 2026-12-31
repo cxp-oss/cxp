@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cxp-py"
+version = "0.5.0"
+description = "Zero-dependency signed, single-use authorization and tamper-evident execution receipts for Python AI-agent tool calls."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+keywords = [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "ml-dsa",
+    "zero-dependencies",
+    "langgraph",
+    "crewai",
+    "openai-agents",
+    "aws",
+    "kubernetes",
+    "postgres",
+    "stripe",
+    "terraform",
+    "claude",
+    "proxy",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Security :: Cryptography",
+    "Environment :: Console",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = []
+
+[project.optional-dependencies]
+fast = ["cryptography>=51.0.1"]
+
+[project.scripts]
+cxp-gate-py = "cxp_gate.__main__:main"
+cxp = "cxp_gate.__main__:main"
+cxp-verify = "cxp_gate.__main__:verify_main"
+
+[project.urls]
+Homepage = "https://cxp.dev"
+Documentation = "https://cxp.dev/docs"
+Repository = "https://github.com/cxp-oss/cxp"
+Changelog = "https://github.com/cxp-oss/cxp/blob/main/CHANGELOG.md"
+Issues = "https://github.com/cxp-oss/cxp/issues"
+Discussions = "https://github.com/cxp-oss/cxp/discussions"
+
+[tool.setuptools]
+license-files = ["LICENSE"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cxp_gate*"]

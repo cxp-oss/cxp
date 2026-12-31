@@ -1,0 +1,64 @@
+{
+  "name": "@cxp-js/cli",
+  "version": "0.5.0",
+  "description": "Run a 10-second CXP security demo, wrap and sign any MCP server with zero code changes, and manage keys, calls, and receipts from one cxp command.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxp-oss/cxp.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "cxp-proxy": "./dist/bin/cxp-proxy.js",
+    "cxp": "./dist/bin/cxp-proxy.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-dist.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "cxp",
+    "mcp",
+    "ai-agents",
+    "ai-security",
+    "authorization",
+    "prompt-injection",
+    "post-quantum",
+    "zero-dependencies",
+    "cli",
+    "wrapper",
+    "demo",
+    "mcp-server",
+    "stdio",
+    "receipts"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://cxp.dev",
+  "dependencies": {
+    "@cxp-js/adapters": "0.5.0",
+    "@cxp-js/canonicalize": "0.5.0",
+    "@cxp-js/gate": "0.5.0",
+    "@cxp-js/gate-store": "0.5.0",
+    "@cxp-js/merkle": "0.5.0",
+    "@cxp-js/sign": "0.5.0",
+    "@cxp-js/verify": "0.5.0"
+  }
+}
